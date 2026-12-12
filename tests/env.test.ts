@@ -333,3 +333,168 @@ describe('DATABASE_URL validation', () => {
     expect(() => getEnv()).toThrow(/CORS_ORIGIN/);
   });
 });
+
+describe('Mercado Pago and checkout configuration', () => {
+  const PAYMENT_VARS = [
+    'MP_ACCESS_TOKEN',
+    'MP_WEBHOOK_SECRET',
+    'MP_NOTIFICATION_URL',
+    'FRONTEND_URL',
+    'RATE_LIMIT_CHECKOUT_MAX',
+    'RATE_LIMIT_CHECKOUT_WINDOW_MINUTES',
+    'RATE_LIMIT_PAYMENT_REFRESH_MAX',
+    'RATE_LIMIT_PAYMENT_REFRESH_WINDOW_MINUTES',
+    'RATE_LIMIT_WEBHOOK_IP_MAX',
+    'RATE_LIMIT_WEBHOOK_IP_WINDOW_MINUTES',
+  ] as const;
+  const TOKEN = 'APP_USR-1234567890-abcdefghij';
+  const SECRET = 'whsec_supersecret99';
+  const URL_OK = 'https://api.example.com/payments/webhook';
+
+  beforeEach(() => {
+    for (const key of PAYMENT_VARS) delete process.env[key];
+  });
+
+  afterEach(() => {
+    for (const key of PAYMENT_VARS) {
+      if (ORIGINAL_ENV[key] === undefined) delete process.env[key];
+      else process.env[key] = ORIGINAL_ENV[key];
+    }
+  });
+
+  function production(vars: Record<string, string | undefined> = {}): void {
+    setEnv({
+      NODE_ENV: 'production',
+      CORS_ORIGIN: 'https://shop.example.com',
+      TRUST_PROXY: '1',
+      MP_ACCESS_TOKEN: TOKEN,
+      MP_WEBHOOK_SECRET: SECRET,
+      MP_NOTIFICATION_URL: URL_OK,
+      ...vars,
+    });
+  }
+
+  it('accepts a complete production configuration', async () => {
+    production();
+    const { getEnv, getPaymentEnv } = await import('../src/config/env.js');
+
+    expect(() => getEnv()).not.toThrow();
+    const env = getPaymentEnv();
+    expect(env.MP_ACCESS_TOKEN).toBe(TOKEN);
+    expect(env.MP_WEBHOOK_SECRET).toBe(SECRET);
+    expect(env.MP_NOTIFICATION_URL).toBe(URL_OK);
+    expect(env.FRONTEND_URL).toBe('https://shop.example.com');
+  });
+
+  for (const key of ['MP_ACCESS_TOKEN', 'MP_WEBHOOK_SECRET', 'MP_NOTIFICATION_URL'] as const) {
+    it(`fails in production when ${key} is missing`, async () => {
+      production({ [key]: undefined });
+      const { getEnv, getPaymentEnv } = await import('../src/config/env.js');
+
+      const message = thrownMessage(() => getPaymentEnv());
+      expect(message).toContain(key);
+      expect(message).toMatch(/required in production/);
+      expect(() => getEnv()).toThrow(new RegExp(key));
+    });
+
+    it(`fails in production when ${key} is blank`, async () => {
+      production({ [key]: '   ' });
+      const { getPaymentEnv } = await import('../src/config/env.js');
+
+      expect(thrownMessage(() => getPaymentEnv())).toContain(key);
+    });
+  }
+
+  it('rejects an http MP_NOTIFICATION_URL in production', async () => {
+    production({ MP_NOTIFICATION_URL: 'http://api.example.com/payments/webhook' });
+    const { getPaymentEnv } = await import('../src/config/env.js');
+
+    expect(thrownMessage(() => getPaymentEnv())).toContain('MP_NOTIFICATION_URL');
+  });
+
+  it('rejects a MP_NOTIFICATION_URL that is not a URL or has credentials', async () => {
+    for (const value of ['api.example.com/payments/webhook', 'https://user:pass@api.example.com/payments/webhook']) {
+      vi.resetModules();
+      production({ MP_NOTIFICATION_URL: value });
+      const { getPaymentEnv } = await import('../src/config/env.js');
+
+      const message = thrownMessage(() => getPaymentEnv());
+      expect(message).toContain('MP_NOTIFICATION_URL');
+      expect(message).not.toContain('pass@');
+    }
+  });
+
+  it('rejects an http FRONTEND_URL in production', async () => {
+    production({ FRONTEND_URL: 'http://shop.example.com' });
+    const { getPaymentEnv } = await import('../src/config/env.js');
+
+    expect(thrownMessage(() => getPaymentEnv())).toContain('FRONTEND_URL');
+  });
+
+  it('never includes the secret values in the error message', async () => {
+    production({ MP_NOTIFICATION_URL: undefined });
+    const { getPaymentEnv } = await import('../src/config/env.js');
+
+    const message = thrownMessage(() => getPaymentEnv());
+    expect(message).not.toContain(TOKEN);
+    expect(message).not.toContain(SECRET);
+  });
+
+  it('does not require the MP variables when NODE_ENV is test', async () => {
+    setEnv({ NODE_ENV: 'test' });
+    const { getEnv, getPaymentEnv } = await import('../src/config/env.js');
+
+    const env = getPaymentEnv();
+    expect(env.MP_ACCESS_TOKEN).toBeUndefined();
+    expect(env.MP_WEBHOOK_SECRET).toBeUndefined();
+    expect(env.MP_NOTIFICATION_URL).toBeUndefined();
+    expect(() => getEnv()).not.toThrow();
+  });
+
+  it('accepts an http MP_NOTIFICATION_URL outside production', async () => {
+    setEnv({ NODE_ENV: 'development', MP_NOTIFICATION_URL: 'http://localhost:3000/payments/webhook' });
+    const { getPaymentEnv } = await import('../src/config/env.js');
+
+    expect(getPaymentEnv().MP_NOTIFICATION_URL).toBe('http://localhost:3000/payments/webhook');
+  });
+
+  it('uses the checkout, refresh-payment and webhook rate limit defaults', async () => {
+    const { getHttpEnv } = await import('../src/config/env.js');
+    const env = getHttpEnv();
+
+    expect(env.RATE_LIMIT_CHECKOUT_MAX).toBe(10);
+    expect(env.RATE_LIMIT_CHECKOUT_WINDOW_MINUTES).toBe(10);
+    expect(env.RATE_LIMIT_PAYMENT_REFRESH_MAX).toBe(20);
+    expect(env.RATE_LIMIT_PAYMENT_REFRESH_WINDOW_MINUTES).toBe(10);
+    expect(env.RATE_LIMIT_WEBHOOK_IP_MAX).toBe(100);
+    expect(env.RATE_LIMIT_WEBHOOK_IP_WINDOW_MINUTES).toBe(15);
+  });
+
+  it('respects valid values for the new rate limits', async () => {
+    setEnv({
+      RATE_LIMIT_CHECKOUT_MAX: '3',
+      RATE_LIMIT_CHECKOUT_WINDOW_MINUTES: '5',
+      RATE_LIMIT_PAYMENT_REFRESH_MAX: '4',
+      RATE_LIMIT_PAYMENT_REFRESH_WINDOW_MINUTES: '6',
+      RATE_LIMIT_WEBHOOK_IP_MAX: '7',
+      RATE_LIMIT_WEBHOOK_IP_WINDOW_MINUTES: '8',
+    });
+    const { getHttpEnv } = await import('../src/config/env.js');
+    const env = getHttpEnv();
+
+    expect([env.RATE_LIMIT_CHECKOUT_MAX, env.RATE_LIMIT_CHECKOUT_WINDOW_MINUTES]).toEqual([3, 5]);
+    expect([env.RATE_LIMIT_PAYMENT_REFRESH_MAX, env.RATE_LIMIT_PAYMENT_REFRESH_WINDOW_MINUTES]).toEqual([4, 6]);
+    expect([env.RATE_LIMIT_WEBHOOK_IP_MAX, env.RATE_LIMIT_WEBHOOK_IP_WINDOW_MINUTES]).toEqual([7, 8]);
+  });
+
+  for (const key of ['RATE_LIMIT_CHECKOUT_MAX', 'RATE_LIMIT_PAYMENT_REFRESH_MAX', 'RATE_LIMIT_WEBHOOK_IP_MAX']) {
+    for (const value of ['0', 'abc']) {
+      it(`rejects ${key}="${value}"`, async () => {
+        setEnv({ [key]: value });
+        const { getHttpEnv } = await import('../src/config/env.js');
+
+        expect(thrownMessage(() => getHttpEnv())).toContain(key);
+      });
+    }
+  }
+});
