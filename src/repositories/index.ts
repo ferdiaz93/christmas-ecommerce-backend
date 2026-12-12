@@ -1,6 +1,7 @@
 import { getPrisma } from '../lib/prisma';
 import { createPrismaCartRepository } from './prisma/cart.repository';
 import { createPrismaCouponRepository } from './prisma/coupon.repository';
+import { createPrismaOrderRepository } from './prisma/order.repository';
 import { createPrismaProductRepository } from './prisma/product.repository';
 import { createPrismaSessionRepository } from './prisma/session.repository';
 import { createPrismaUserRepository } from './prisma/user.repository';
@@ -11,6 +12,7 @@ export { EmailAlreadyExistsError, InvalidProductError, ProductSlugTakenError } f
 export {
   createMemoryCartRepository,
   createMemoryCouponRepository,
+  createMemoryOrderRepository,
   createMemoryProductRepository,
   createMemoryRepositories,
 } from './memory';
@@ -26,5 +28,6 @@ export function createPrismaRepositories(): Required<Repositories> {
     products: createPrismaProductRepository(getPrisma),
     carts: createPrismaCartRepository(getPrisma),
     coupons: createPrismaCouponRepository(getPrisma),
+    orders: createPrismaOrderRepository(getPrisma),
   };
 }

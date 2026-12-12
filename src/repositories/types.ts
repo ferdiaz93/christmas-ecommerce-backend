@@ -170,12 +170,62 @@ export interface CartRepository {
   updateItemQuantity(itemId: string, quantity: number): Promise<CartItemRecord>;
   /** Idempotent: no error if the item does not exist. */
   deleteItem(itemId: string): Promise<void>;
+  /** Removes every line of the cart. Used when those lines become an order. */
+  clearItems(cartId: string): Promise<void>;
   /**
    * Attaches the coupon only when the cart has none. Returns false if this purchase already
    * has a coupon, so a second apply cannot stack.
    */
   setCouponOnce(cartId: string, couponId: string): Promise<boolean>;
   clearCoupon(cartId: string): Promise<void>;
+}
+
+export type OrderStatus = 'PENDING_PAYMENT' | 'PAID' | 'CANCELLED';
+
+export interface OrderItemRecord {
+  id: string;
+  orderId: string;
+  productId: string;
+  productName: string;
+  quantity: number;
+  unitPriceCents: number;
+  lineTotalCents: number;
+}
+
+export interface OrderRecord {
+  id: string;
+  userId: string;
+  status: OrderStatus;
+  subtotalCents: number;
+  discountCents: number;
+  totalCents: number;
+  couponCode: string | null;
+  createdAt: Date;
+  items: OrderItemRecord[];
+}
+
+/** Lines already priced by the service. The repository does not accept a status: it stores PENDING_PAYMENT. */
+export interface NewOrder {
+  userId: string;
+  subtotalCents: number;
+  discountCents: number;
+  totalCents: number;
+  couponCode: string | null;
+  items: Array<{
+    productId: string;
+    productName: string;
+    quantity: number;
+    unitPriceCents: number;
+    lineTotalCents: number;
+  }>;
+}
+
+export interface OrderRepository {
+  /** Newest first. Only rows for this user. */
+  listByUserId(userId: string): Promise<OrderRecord[]>;
+  /** The order only when it belongs to this user. */
+  findByIdForUser(userId: string, orderId: string): Promise<OrderRecord | null>;
+  create(order: NewOrder): Promise<OrderRecord>;
 }
 
 export interface Repositories {
@@ -193,4 +243,6 @@ export interface Repositories {
   carts?: CartRepository;
   /** Optional for the same reason as carts. createApp() uses an empty in-memory list when missing. */
   coupons?: CouponRepository;
+  /** Optional for the same reason as carts. createApp() uses an empty in-memory list when missing. */
+  orders?: OrderRepository;
 }

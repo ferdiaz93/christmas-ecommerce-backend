@@ -1,10 +1,12 @@
 import { Router, type RequestHandler } from 'express';
 import type { createAuthController } from '../controllers/auth.controller';
 import type { createCartController } from '../controllers/cart.controller';
+import type { createOrderController } from '../controllers/order.controller';
 import type { createProductController } from '../controllers/product.controller';
 import { createCatalogRateLimiter, type AppRateLimits } from '../middlewares/rate-limit';
 import { createAuthRouter } from './auth.routes';
 import { createCartRouter } from './cart.routes';
+import { createOrderRouter } from './order.routes';
 import { healthRouter } from './health.routes';
 import { createProductRouter } from './product.routes';
 
@@ -15,6 +17,7 @@ export interface RouterDeps {
   rateLimits: AppRateLimits;
   productController: ReturnType<typeof createProductController>;
   cartController: ReturnType<typeof createCartController>;
+  orderController: ReturnType<typeof createOrderController>;
 }
 
 export function createRouter(deps: RouterDeps): Router {
@@ -34,5 +37,6 @@ export function createRouter(deps: RouterDeps): Router {
     }),
   );
   router.use(createCartRouter({ controller: deps.cartController, requireAuth: deps.requireAuth }));
+  router.use(createOrderRouter({ controller: deps.orderController, requireAuth: deps.requireAuth }));
   return router;
 }

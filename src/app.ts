@@ -5,6 +5,7 @@ import helmet from 'helmet';
 import { getHttpEnv, type HttpEnv } from './config/env';
 import { createAuthController } from './controllers/auth.controller';
 import { createCartController } from './controllers/cart.controller';
+import { createOrderController } from './controllers/order.controller';
 import { createProductController } from './controllers/product.controller';
 import { createRequireAuth } from './middlewares/auth';
 import { originCheck } from './middlewares/csrf';
@@ -14,6 +15,7 @@ import { notFound } from './middlewares/not-found';
 import {
   createMemoryCartRepository,
   createMemoryCouponRepository,
+  createMemoryOrderRepository,
   createMemoryProductRepository,
   createPrismaRepositories,
   type Repositories,
@@ -21,6 +23,7 @@ import {
 import { createRouter } from './routes';
 import { createAuthService } from './services/auth.service';
 import { createCartService } from './services/cart.service';
+import { createOrderService } from './services/order.service';
 import { createProductService } from './services/product.service';
 
 export interface AppDependencies {
@@ -107,6 +110,12 @@ export function createApp(deps: AppDependencies = {}): Express {
   const cartController = createCartController(
     createCartService(cartRepository, productRepository, couponRepository),
   );
+  const orderRepository =
+    repositories.orders ??
+    createMemoryOrderRepository({ users: new Map(), sessions: new Map() });
+  const orderController = createOrderController(
+    createOrderService(orderRepository, cartRepository, productRepository, couponRepository),
+  );
 
   const app = express();
 
@@ -125,6 +134,7 @@ export function createApp(deps: AppDependencies = {}): Express {
       rateLimits: resolveRateLimits(env, deps),
       productController,
       cartController,
+      orderController,
     }),
   );
 

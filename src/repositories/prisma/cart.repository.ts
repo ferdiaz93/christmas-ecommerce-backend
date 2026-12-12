@@ -78,6 +78,10 @@ export function createPrismaCartRepository(getClient: () => PrismaClient): CartR
       await getClient().cartItem.deleteMany({ where: { id: itemId } });
     },
 
+    async clearItems(cartId) {
+      await getClient().cartItem.deleteMany({ where: { cartId } });
+    },
+
     async setCouponOnce(cartId, couponId) {
       const updated = await getClient().cart.updateMany({
         where: { id: cartId, couponId: null },

@@ -9,6 +9,8 @@ import type {
   CartRepository,
   CouponRecord,
   CouponRepository,
+  OrderRecord,
+  OrderRepository,
   ProductCategory,
   ProductInput,
   ProductListFilters,
@@ -43,6 +45,7 @@ export interface MemoryStore {
   carts?: Map<string, { id: string; userId: string; couponId: string | null }>;
   cartItems?: Map<string, CartItemRecord>;
   coupons?: Map<string, CouponRecord>;
+  orders?: Map<string, OrderRecord>;
 }
 
 /**
@@ -103,6 +106,9 @@ export function createMemoryUserRepository(store: MemoryStore): UserRepository {
       }
       for (const [iid, item] of store.cartItems ?? []) {
         if (cartIds.has(item.cartId)) store.cartItems?.delete(iid);
+      }
+      for (const [oid, order] of store.orders ?? []) {
+        if (order.userId === id) store.orders?.delete(oid);
       }
     },
   };
@@ -315,6 +321,12 @@ export function createMemoryCartRepository(store: MemoryStore): CartRepository {
       cartItems.delete(itemId);
     },
 
+    async clearItems(cartId) {
+      for (const [itemId, item] of cartItems) {
+        if (item.cartId === cartId) cartItems.delete(itemId);
+      }
+    },
+
     async setCouponOnce(cartId, couponId) {
       const cart = carts.get(cartId);
       if (!cart) throw new Error('Cart does not exist');
@@ -352,6 +364,55 @@ export function createMemoryCouponRepository(store: MemoryStore): CouponReposito
   };
 }
 
+export function createMemoryOrderRepository(store: MemoryStore): OrderRepository {
+  const orders = (store.orders ??= new Map());
+  return {
+    async listByUserId(userId) {
+      return [...orders.values()]
+        .filter((order) => order.userId === userId)
+        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : -1))
+        .map(copyOrder);
+    },
+    async findByIdForUser(userId, orderId) {
+      const order = orders.get(orderId);
+      if (!order || order.userId !== userId) return null;
+      return copyOrder(order);
+    },
+    async create(order) {
+      if (!store.users.has(order.userId)) throw new Error('Foreign key violation: user does not exist');
+      const id = randomUUID();
+      const record: OrderRecord = {
+        id,
+        userId: order.userId,
+        status: 'PENDING_PAYMENT',
+        subtotalCents: order.subtotalCents,
+        discountCents: order.discountCents,
+        totalCents: order.totalCents,
+        couponCode: order.couponCode,
+        createdAt: new Date(),
+        items: order.items.map((item) => ({
+          id: randomUUID(),
+          orderId: id,
+          productId: item.productId,
+          productName: item.productName,
+          quantity: item.quantity,
+          unitPriceCents: item.unitPriceCents,
+          lineTotalCents: item.lineTotalCents,
+        })),
+      };
+      orders.set(id, record);
+      return copyOrder(record);
+    },
+  };
+}
+
+function copyOrder(order: OrderRecord): OrderRecord {
+  return {
+    ...order,
+    items: order.items.map((item) => ({ ...item })),
+  };
+}
+
 export function createMemoryRepositories(options: MemoryRepositoriesOptions = {}): Required<Repositories> {
   const store: MemoryStore = {
     users: new Map(),
@@ -360,6 +421,7 @@ export function createMemoryRepositories(options: MemoryRepositoriesOptions = {}
     carts: new Map(),
     cartItems: new Map(),
     coupons: new Map(),
+    orders: new Map(),
   };
   const coupons = createMemoryCouponRepository(store);
   const repositories = {
@@ -368,6 +430,7 @@ export function createMemoryRepositories(options: MemoryRepositoriesOptions = {}
     products: createMemoryProductRepository(store),
     carts: createMemoryCartRepository(store),
     coupons,
+    orders: createMemoryOrderRepository(store),
   };
   preloadProducts(store, options.products ?? []);
   for (const coupon of SEED_COUPONS) {

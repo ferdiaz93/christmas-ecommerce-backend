@@ -25,6 +25,7 @@ model User {
   updatedAt    DateTime  @updatedAt
   sessions     Session[]
   cart         Cart?
+  orders       Order[]
 }
 
 /// Server-side session. Only the SHA-256 hash of the cookie token is stored.
@@ -114,4 +115,42 @@ model CartItem {
 
   @@unique([cartId, productId])
   @@index([productId])
+}
+
+/// A purchase belongs to one customer. Money is a snapshot in cents taken when the order is
+/// created, so later catalog edits do not rewrite history. Status is never taken from the client.
+enum OrderStatus {
+  PENDING_PAYMENT
+  PAID
+  CANCELLED
+}
+
+model Order {
+  id            String      @id @default(cuid())
+  userId        String
+  user          User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  status        OrderStatus @default(PENDING_PAYMENT)
+  subtotalCents Int
+  discountCents Int
+  totalCents    Int
+  /// Code applied to this purchase, copied at creation. Null when there was no coupon.
+  couponCode    String?
+  items         OrderItem[]
+  createdAt     DateTime    @default(now())
+
+  @@index([userId, createdAt])
+}
+
+/// Line captured at purchase time. productId is not a foreign key: the row stays if the catalog changes.
+model OrderItem {
+  id             String @id @default(cuid())
+  orderId        String
+  order          Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId      String
+  productName    String
+  quantity       Int
+  unitPriceCents Int
+  lineTotalCents Int
+
+  @@index([orderId])
 }
