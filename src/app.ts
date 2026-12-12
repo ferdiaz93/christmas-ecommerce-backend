@@ -4,14 +4,16 @@ import express, { type Express } from 'express';
 import helmet from 'helmet';
 import { getHttpEnv, type HttpEnv } from './config/env';
 import { createAuthController } from './controllers/auth.controller';
+import { createProductController } from './controllers/product.controller';
 import { createRequireAuth } from './middlewares/auth';
 import { originCheck } from './middlewares/csrf';
 import { errorHandler } from './middlewares/error-handler';
 import type { AuthRateLimits, RateLimitRule } from './middlewares/rate-limit';
 import { notFound } from './middlewares/not-found';
-import { createPrismaRepositories, type Repositories } from './repositories';
+import { createMemoryProductRepository, createPrismaRepositories, type Repositories } from './repositories';
 import { createRouter } from './routes';
 import { createAuthService } from './services/auth.service';
+import { createProductService } from './services/product.service';
 
 export interface AppDependencies {
   /** Data access. Defaults to Prisma (lazy: no DB needed until the first query). */
@@ -63,6 +65,9 @@ function resolveRateLimits(env: HttpEnv, deps: AppDependencies): AuthRateLimits 
  *   import { createApp } from '../src/app';
  *   import { createMemoryRepositories } from '../src/repositories/memory';
  *   const app = createApp({ repositories: createMemoryRepositories() });
+ * With the seed catalog preloaded:
+ *   import { SEED_PRODUCTS } from '../src/data/seed-products';
+ *   const app = createApp({ repositories: createMemoryRepositories({ products: SEED_PRODUCTS }) });
  */
 export function createApp(deps: AppDependencies = {}): Express {
   const env = getHttpEnv();
@@ -76,6 +81,10 @@ export function createApp(deps: AppDependencies = {}): Express {
     secure: env.COOKIE_SECURE,
   });
   const requireAuth = createRequireAuth(authService);
+  // Repositories injected without a catalog (auth-only test setups) get an empty in-memory one.
+  const productRepository =
+    repositories.products ?? createMemoryProductRepository({ users: new Map(), sessions: new Map() });
+  const productController = createProductController(createProductService(productRepository));
 
   const app = express();
 
@@ -92,6 +101,7 @@ export function createApp(deps: AppDependencies = {}): Express {
       authController,
       requireAuth,
       rateLimits: resolveRateLimits(env, deps),
+      productController,
     }),
   );
 

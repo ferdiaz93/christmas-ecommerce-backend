@@ -37,3 +37,38 @@ model Session {
 
   @@index([userId])
 }
+
+/// Display labels (Spanish) live in src/lib/product-categories.ts.
+enum ProductCategory {
+  TREES
+  ORNAMENTS
+  LIGHTS
+  DECORATIONS
+  GIFTS
+  APPAREL
+}
+
+/// Catalog product. Money is always integer cents. The public catalog only shows isActive = true
+/// (the admin panel deactivates products instead of hard-deleting them).
+/// The migration adds CHECK constraints: priceCents >= 0 and stock >= 0.
+model Product {
+  id          String          @id @default(cuid())
+  /// Lowercase kebab-case, unique. Used in product URLs.
+  slug        String          @unique
+  name        String
+  description String
+  /// name + " " + description normalized (lowercase, NFD, no diacritics) for accent-insensitive search.
+  /// Computed by the repository on every write (src/lib/search-text.ts); never taken from input or returned.
+  searchText  String
+  priceCents  Int
+  stock       Int
+  /// Absolute https URL (Cloudinary in production).
+  imageUrl    String
+  category    ProductCategory
+  isActive    Boolean         @default(true)
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  @@index([isActive, category])
+  @@index([isActive, createdAt])
+}
