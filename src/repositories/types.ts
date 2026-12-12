@@ -6,11 +6,23 @@ export type { ProductCategory } from '../lib/product-categories';
 export type { ProductInput, ProductPatch } from '../lib/product-input';
 
 /** Full user row. Contains the password hash: never send it in a response or write it to a log. */
+export interface ShippingAddress {
+  street: string;
+  city: string;
+  province: string;
+  postalCode: string;
+}
+
 export interface UserRecord {
   id: string;
   email: string;
   passwordHash: string;
   role: Role;
+  /** All four are present, or all are null. */
+  shippingStreet: string | null;
+  shippingCity: string | null;
+  shippingProvince: string | null;
+  shippingPostalCode: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -40,6 +52,8 @@ export interface UserRepository {
   findById(id: string): Promise<UserRecord | null>;
   /** Always creates a CUSTOMER. Throws EmailAlreadyExistsError if the email is taken. */
   create(data: { email: string; passwordHash: string }): Promise<UserRecord>;
+  /** Replaces the shipping address. Returns null when the user does not exist. */
+  updateShippingAddress(id: string, address: ShippingAddress): Promise<UserRecord | null>;
   /** Deletes the user and, in cascade, their sessions. No-op if it does not exist. */
   deleteById(id: string): Promise<void>;
 }
@@ -200,6 +214,7 @@ export interface OrderRecord {
   discountCents: number;
   totalCents: number;
   couponCode: string | null;
+  shippingAddress: ShippingAddress;
   createdAt: Date;
   items: OrderItemRecord[];
 }
@@ -211,6 +226,7 @@ export interface NewOrder {
   discountCents: number;
   totalCents: number;
   couponCode: string | null;
+  shippingAddress: ShippingAddress;
   items: Array<{
     productId: string;
     productName: string;

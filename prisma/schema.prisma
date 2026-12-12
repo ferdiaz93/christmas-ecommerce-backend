@@ -21,6 +21,11 @@ model User {
   email        String    @unique
   passwordHash String
   role         Role      @default(CUSTOMER)
+  /// Current shipping address. All four are set together, or all stay null.
+  shippingStreet     String?
+  shippingCity       String?
+  shippingProvince   String?
+  shippingPostalCode String?
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
   sessions     Session[]
@@ -135,6 +140,11 @@ model Order {
   totalCents    Int
   /// Code applied to this purchase, copied at creation. Null when there was no coupon.
   couponCode    String?
+  /// Snapshot of the profile address confirmed for this purchase.
+  shippingStreet     String
+  shippingCity       String
+  shippingProvince   String
+  shippingPostalCode String
   items         OrderItem[]
   createdAt     DateTime    @default(now())
 

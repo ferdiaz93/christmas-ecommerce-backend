@@ -9,6 +9,10 @@ function toOrder(order: {
   discountCents: number;
   totalCents: number;
   couponCode: string | null;
+  shippingStreet: string;
+  shippingCity: string;
+  shippingProvince: string;
+  shippingPostalCode: string;
   createdAt: Date;
   items: Array<{
     id: string;
@@ -28,6 +32,12 @@ function toOrder(order: {
     discountCents: order.discountCents,
     totalCents: order.totalCents,
     couponCode: order.couponCode,
+    shippingAddress: {
+      street: order.shippingStreet,
+      city: order.shippingCity,
+      province: order.shippingProvince,
+      postalCode: order.shippingPostalCode,
+    },
     createdAt: order.createdAt,
     items: order.items.map((item) => ({
       id: item.id,
@@ -68,6 +78,10 @@ export function createPrismaOrderRepository(getClient: () => PrismaClient): Orde
           discountCents: order.discountCents,
           totalCents: order.totalCents,
           couponCode: order.couponCode,
+          shippingStreet: order.shippingAddress.street,
+          shippingCity: order.shippingAddress.city,
+          shippingProvince: order.shippingAddress.province,
+          shippingPostalCode: order.shippingAddress.postalCode,
           items: {
             create: order.items.map((item) => ({
               productId: item.productId,

@@ -38,6 +38,9 @@ describe('orders', () => {
 
     const placed = await request(app).post('/orders').send({});
     expect(placed.status).toBe(401);
+
+    const profile = await request(app).get('/profile');
+    expect(profile.status).toBe(401);
   });
 
   it('stores a server total and shows the order only to its owner', async () => {
@@ -46,6 +49,24 @@ describe('orders', () => {
     const other = await register(app, OTHER_EMAIL);
     const pine = SEED_PRODUCTS.find((product) => product.slug === PINE_SLUG);
     const priceCents = pine?.priceCents ?? 0;
+
+    const missingAddress = await owner.post('/cart/items').send({ productId: PINE_SLUG, quantity: 1 });
+    expect(missingAddress.status).toBe(200);
+    const blocked = await owner.post('/orders').send({});
+    expect(blocked.status).toBe(400);
+    expect(blocked.body).toEqual({ error: 'Confirmá tu dirección de envío antes de comprar' });
+    await owner.delete(`/cart/items/${missingAddress.body.items[0].id}`);
+
+    const address = {
+      street: 'Calle Falsa 123',
+      city: 'CABA',
+      province: 'Buenos Aires',
+      postalCode: 'C1425',
+    };
+    const saved = await owner.put('/profile/address').send(address);
+    expect(saved.status).toBe(200);
+    const otherProfile = await other.get('/profile');
+    expect(otherProfile.body).toEqual({ email: OTHER_EMAIL, address: null });
 
     await owner.post('/cart/items').send({ productId: PINE_SLUG, quantity: 2 });
     await owner.post('/cart/coupon').send({ code: 'NAVIDAD10' });
@@ -56,6 +77,10 @@ describe('orders', () => {
       totalCents: 1,
       status: 'PAID',
       userId: 'someone-else',
+      street: 'Otra calle 9',
+      city: 'Rosario',
+      province: 'Santa Fe',
+      postalCode: '2000',
     });
     expect(placed.status).toBe(201);
     expect(placed.body.status).toBe('PENDING_PAYMENT');
@@ -63,6 +88,7 @@ describe('orders', () => {
     expect(placed.body.discountCents).toBe(discount);
     expect(placed.body.totalCents).toBe(subtotal - discount);
     expect(placed.body.coupon).toEqual({ code: 'NAVIDAD10' });
+    expect(placed.body.shippingAddress).toEqual(address);
     expect(placed.body.paymentUrl).toBeNull();
     expect(placed.body.items).toHaveLength(1);
     expect(placed.body.items[0].unitPriceCents).toBe(priceCents);
@@ -80,6 +106,11 @@ describe('orders', () => {
     const own = await owner.get(`/orders/${placed.body.id}`);
     expect(own.status).toBe(200);
     expect(own.body.totalCents).toBe(subtotal - discount);
+    expect(own.body.shippingAddress).toEqual(address);
+
+    await owner.put('/profile/address').send({ ...address, street: 'Nueva 456' });
+    const unchanged = await owner.get(`/orders/${placed.body.id}`);
+    expect(unchanged.body.shippingAddress).toEqual(address);
 
     const hiddenList = await other.get('/orders');
     expect(hiddenList.status).toBe(200);

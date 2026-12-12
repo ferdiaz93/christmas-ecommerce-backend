@@ -6,6 +6,7 @@ import { getHttpEnv, type HttpEnv } from './config/env';
 import { createAuthController } from './controllers/auth.controller';
 import { createCartController } from './controllers/cart.controller';
 import { createOrderController } from './controllers/order.controller';
+import { createProfileController } from './controllers/profile.controller';
 import { createProductController } from './controllers/product.controller';
 import { createRequireAuth } from './middlewares/auth';
 import { originCheck } from './middlewares/csrf';
@@ -24,6 +25,7 @@ import { createRouter } from './routes';
 import { createAuthService } from './services/auth.service';
 import { createCartService } from './services/cart.service';
 import { createOrderService } from './services/order.service';
+import { createProfileService } from './services/profile.service';
 import { createProductService } from './services/product.service';
 
 export interface AppDependencies {
@@ -114,8 +116,9 @@ export function createApp(deps: AppDependencies = {}): Express {
     repositories.orders ??
     createMemoryOrderRepository({ users: new Map(), sessions: new Map() });
   const orderController = createOrderController(
-    createOrderService(orderRepository, cartRepository, productRepository, couponRepository),
+    createOrderService(orderRepository, cartRepository, productRepository, couponRepository, repositories.users),
   );
+  const profileController = createProfileController(createProfileService(repositories.users));
 
   const app = express();
 
@@ -135,6 +138,7 @@ export function createApp(deps: AppDependencies = {}): Express {
       productController,
       cartController,
       orderController,
+      profileController,
     }),
   );
 

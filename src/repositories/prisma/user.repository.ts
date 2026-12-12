@@ -19,5 +19,21 @@ export function createPrismaUserRepository(getClient: () => PrismaClient): UserR
     async deleteById(id) {
       await getClient().user.deleteMany({ where: { id } });
     },
+    async updateShippingAddress(id, address) {
+      try {
+        return await getClient().user.update({
+          where: { id },
+          data: {
+            shippingStreet: address.street,
+            shippingCity: address.city,
+            shippingProvince: address.province,
+            shippingPostalCode: address.postalCode,
+          },
+        });
+      } catch (err) {
+        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025') return null;
+        throw err;
+      }
+    },
   };
 }

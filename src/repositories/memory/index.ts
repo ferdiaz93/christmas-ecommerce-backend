@@ -88,6 +88,10 @@ export function createMemoryUserRepository(store: MemoryStore): UserRepository {
         email,
         passwordHash,
         role: 'CUSTOMER',
+        shippingStreet: null,
+        shippingCity: null,
+        shippingProvince: null,
+        shippingPostalCode: null,
         createdAt: now,
         updatedAt: now,
       };
@@ -110,6 +114,16 @@ export function createMemoryUserRepository(store: MemoryStore): UserRepository {
       for (const [oid, order] of store.orders ?? []) {
         if (order.userId === id) store.orders?.delete(oid);
       }
+    },
+    async updateShippingAddress(id, address) {
+      const user = store.users.get(id);
+      if (!user) return null;
+      user.shippingStreet = address.street;
+      user.shippingCity = address.city;
+      user.shippingProvince = address.province;
+      user.shippingPostalCode = address.postalCode;
+      user.updatedAt = new Date();
+      return copy(user);
     },
   };
 }
@@ -389,6 +403,7 @@ export function createMemoryOrderRepository(store: MemoryStore): OrderRepository
         discountCents: order.discountCents,
         totalCents: order.totalCents,
         couponCode: order.couponCode,
+        shippingAddress: { ...order.shippingAddress },
         createdAt: new Date(),
         items: order.items.map((item) => ({
           id: randomUUID(),
@@ -409,6 +424,7 @@ export function createMemoryOrderRepository(store: MemoryStore): OrderRepository
 function copyOrder(order: OrderRecord): OrderRecord {
   return {
     ...order,
+    shippingAddress: { ...order.shippingAddress },
     items: order.items.map((item) => ({ ...item })),
   };
 }

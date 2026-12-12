@@ -5,10 +5,14 @@ import type {
   OrderRecord,
   OrderRepository,
   ProductRepository,
+  ShippingAddress,
+  UserRecord,
+  UserRepository,
 } from '../repositories/types';
 
 export const ORDER_NOT_FOUND = 'El pedido no existe';
 export const ORDER_NEEDS_ITEMS = 'El carrito está vacío';
+export const ORDER_NEEDS_ADDRESS = 'Confirmá tu dirección de envío antes de comprar';
 
 export interface PublicOrderItem {
   id: string;
@@ -26,6 +30,7 @@ export interface PublicOrder {
   discountCents: number;
   totalCents: number;
   coupon: { code: string } | null;
+  shippingAddress: ShippingAddress;
   /** Null until a payment gateway is connected. The client cannot set this. */
   paymentUrl: null;
   createdAt: string;
@@ -55,6 +60,7 @@ function toPublic(order: OrderRecord): PublicOrder {
     discountCents: order.discountCents,
     totalCents: order.totalCents,
     coupon: order.couponCode ? { code: order.couponCode } : null,
+    shippingAddress: { ...order.shippingAddress },
     paymentUrl: null,
     createdAt: order.createdAt.toISOString(),
     items: order.items.map((item) => ({
@@ -68,11 +74,23 @@ function toPublic(order: OrderRecord): PublicOrder {
   };
 }
 
+function savedAddress(user: UserRecord): ShippingAddress | null {
+  const { shippingStreet, shippingCity, shippingProvince, shippingPostalCode } = user;
+  if (!shippingStreet || !shippingCity || !shippingProvince || !shippingPostalCode) return null;
+  return {
+    street: shippingStreet,
+    city: shippingCity,
+    province: shippingProvince,
+    postalCode: shippingPostalCode,
+  };
+}
+
 export function createOrderService(
   orders: OrderRepository,
   carts: CartRepository,
   products: ProductRepository,
   coupons: CouponRepository,
+  users: UserRepository,
 ): OrderService {
   return {
     async list(userId) {
@@ -116,6 +134,10 @@ export function createOrderService(
         throw new HttpError(400, ORDER_NEEDS_ITEMS);
       }
 
+      const user = await users.findById(userId);
+      const shippingAddress = user ? savedAddress(user) : null;
+      if (!shippingAddress) throw new HttpError(400, ORDER_NEEDS_ADDRESS);
+
       const coupon = cart.couponId ? await coupons.findActiveById(cart.couponId) : null;
       const discountCents = coupon ? percentDiscount(subtotalCents, coupon.percentOff) : 0;
       const created = await orders.create({
@@ -124,6 +146,7 @@ export function createOrderService(
         discountCents,
         totalCents: subtotalCents - discountCents,
         couponCode: coupon?.code ?? null,
+        shippingAddress,
         items,
       });
       await carts.clearItems(cart.id);
