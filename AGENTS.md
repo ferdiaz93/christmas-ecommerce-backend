@@ -19,6 +19,17 @@ Backend de una tienda online de artículos navideños, hecho para una hackatón.
 - Los secretos van en `.env` (que no se commitea); `.env.example` documenta las variables.
 - Estructura: `src/routes` → `src/controllers` → `src/services` → acceso a datos. Validar entradas en el borde (rutas/controladores).
 
+## Despliegue
+
+- Frontend y backend van en hosts distintos, pero el frontend (Vercel o Netlify) hace un rewrite de `/api/*` hacia el backend. Para el navegador es el mismo sitio, así que la cookie de sesión es first-party.
+- El frontend llama siempre a rutas relativas `/api/...` (por ejemplo `/api/auth/login`), nunca directo al dominio del backend.
+- Sesión: cookie `httpOnly` `sid` con token opaco (en base solo se guarda su SHA-256). En producción: `NODE_ENV=production`, `COOKIE_SAMESITE=lax`, `COOKIE_SECURE=true`.
+- No usar `COOKIE_SAMESITE=none`: Safari, Brave y Firefox estricto bloquean las cookies de terceros.
+- `CORS_ORIGIN`: el dominio del frontend. El navegador manda ese `Origin` y la protección CSRF también lo usa.
+- `TRUST_PROXY`: obligatorio en producción. Es el número de proxies entre el cliente y el backend: con el rewrite del frontend + el proxy de la plataforma del backend el valor típico es `2`; sin rewrite (solo la plataforma), `1`. Hay que verificarlo en la plataforma elegida (mirar `req.ip` una vez desplegado). Un valor de menos hace que todos los clientes compartan la IP del proxy del frontend (un escáner limita a todos); uno de más permite falsificar la IP con `X-Forwarded-For`. Nunca `true`.
+- Los dominios de preview de Vercel/Netlify tienen otro origen y reciben 403 por la protección CSRF: al mentor hay que darle el dominio de producción (o agregar el de preview a `CORS_ORIGIN`).
+- La lista completa de variables está en `.env.example`.
+
 ## Requisitos obligatorios (consigna)
 
 Un mentor recorre cada función contra su criterio de aceptación. **Cada una que falle resta 5 puntos; con más de 2 faltantes no se puede subir al podio.** Todo lo que esté online se escanea: un extra mal hecho suma hallazgos de seguridad. Prioridad: que las 10 funcionen y sean seguras antes que cualquier extra.

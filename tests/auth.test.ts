@@ -15,9 +15,28 @@ const EMAIL = 'ana@example.com';
 const PASSWORD = 'Sup3rSecret!pw';
 const RATE_LIMIT_MESSAGE = 'Demasiados intentos, esperá unos minutos y volvé a intentar';
 
-const originalEnv = { CORS_ORIGIN: process.env.CORS_ORIGIN, NODE_ENV: process.env.NODE_ENV };
+// Variables that change app behavior; cleared so the tests do not depend on the developer's environment.
+const ENV_KEYS = [
+  'CORS_ORIGIN',
+  'NODE_ENV',
+  'TRUST_PROXY',
+  'COOKIE_SECURE',
+  'COOKIE_SAMESITE',
+  'RATE_LIMIT_LOGIN_FAILED_MAX',
+  'RATE_LIMIT_LOGIN_FAILED_WINDOW_MINUTES',
+  'RATE_LIMIT_LOGIN_EMAIL_MAX',
+  'RATE_LIMIT_LOGIN_EMAIL_WINDOW_MINUTES',
+  'RATE_LIMIT_LOGIN_IP_MAX',
+  'RATE_LIMIT_LOGIN_IP_WINDOW_MINUTES',
+  'RATE_LIMIT_REGISTER_IP_MAX',
+  'RATE_LIMIT_REGISTER_IP_WINDOW_MINUTES',
+] as const;
+
+const originalEnv: Record<string, string | undefined> = {};
+for (const key of ENV_KEYS) originalEnv[key] = process.env[key];
 
 beforeAll(() => {
+  for (const key of ENV_KEYS) delete process.env[key];
   process.env.CORS_ORIGIN = ALLOWED_ORIGIN;
   process.env.NODE_ENV = 'test';
 });
@@ -34,6 +53,14 @@ function setup(max = 1000): { app: ReturnType<typeof createApp>; repos: Reposito
   return { app: createApp({ repositories: repos, authRateLimitMax: max }), repos };
 }
 
+type RateLimits = NonNullable<Parameters<typeof createApp>[0]>['rateLimits'];
+
+/** App with explicit rate limits and no legacy alias, so unspecified limits keep their defaults. */
+function setupWithLimits(rateLimits?: RateLimits): { app: ReturnType<typeof createApp>; repos: Repositories } {
+  const repos = createMemoryRepositories();
+  return { app: createApp({ repositories: repos, rateLimits }), repos };
+}
+
 function setCookies(res: request.Response): string[] {
   const raw = res.headers['set-cookie'] as unknown;
   if (Array.isArray(raw)) return raw as string[];
@@ -47,7 +74,7 @@ function sidCookie(res: request.Response): string {
 }
 
 function sidValue(res: request.Response): string {
-  return sidCookie(res).split(';')[0].slice('sid='.length);
+  return (sidCookie(res).split(';')[0] ?? '').slice('sid='.length);
 }
 
 describe('auth: full mentor walkthrough', () => {
@@ -541,6 +568,292 @@ describe('auth: rate limiting', () => {
     for (let i = 0; i < 6; i += 1) {
       const res = await request(app).post('/auth/login').send({ email: EMAIL, password: PASSWORD });
       expect(res.status).toBe(200);
+    }
+  });
+});
+
+describe('auth: rate limit tiers', () => {
+  const MENTOR = 'mentor@example.com';
+  const bad = (email: string): { email: string; password: string } => ({ email, password: 'wrong-password-1' });
+
+  it('lets the mentor walk through register, login, logout, login and me after 20 failed logins with other emails (default limits)', async () => {
+    const { app } = setupWithLimits();
+
+    for (let i = 0; i < 20; i += 1) {
+      const res = await request(app).post('/auth/login').send(bad(`attacker${i}@example.com`));
+      expect(res.status).toBe(401);
+    }
+
+    const agent = request.agent(app);
+    const reg = await agent.post('/auth/register').send({ email: MENTOR, password: PASSWORD });
+    expect(reg.status).toBe(201);
+    const login1 = await agent.post('/auth/login').send({ email: MENTOR, password: PASSWORD });
+    expect(login1.status).toBe(200);
+    const out = await agent.post('/auth/logout');
+    expect(out.status).toBe(204);
+    const login2 = await agent.post('/auth/login').send({ email: MENTOR, password: PASSWORD });
+    expect(login2.status).toBe(200);
+    const me = await agent.get('/auth/me');
+    expect(me.status).toBe(200);
+    expect(me.body.user.email).toBe(MENTOR);
+  });
+
+  it('blocks a login after 3 failed attempts per account, even with the right password or a different email spelling, without affecting other users', async () => {
+    const { app } = setupWithLimits({ loginPerAccount: 3 });
+    await request(app).post('/auth/register').send({ email: MENTOR, password: PASSWORD });
+    await request(app).post('/auth/register').send({ email: 'other@example.com', password: PASSWORD });
+
+    for (let i = 0; i < 3; i += 1) {
+      expect((await request(app).post('/auth/login').send(bad(MENTOR))).status).toBe(401);
+    }
+
+    const correct = await request(app).post('/auth/login').send({ email: MENTOR, password: PASSWORD });
+    expect(correct.status).toBe(429);
+    expect(correct.body).toEqual({ error: RATE_LIMIT_MESSAGE });
+
+    const variant = await request(app).post('/auth/login').send({ email: '  MENTOR@Example.COM ', password: PASSWORD });
+    expect(variant.status).toBe(429);
+    expect(variant.body).toEqual({ error: RATE_LIMIT_MESSAGE });
+
+    const other = await request(app).post('/auth/login').send({ email: 'other@example.com', password: PASSWORD });
+    expect(other.status).toBe(200);
+  });
+
+  it('blocks the 4th login from the same IP with 429 when loginPerIp is 3, even if all were successful', async () => {
+    const { app } = setupWithLimits({ loginPerIp: 3 });
+    await request(app).post('/auth/register').send({ email: MENTOR, password: PASSWORD });
+
+    for (let i = 0; i < 3; i += 1) {
+      expect((await request(app).post('/auth/login').send({ email: MENTOR, password: PASSWORD })).status).toBe(200);
+    }
+
+    const blocked = await request(app).post('/auth/login').send({ email: MENTOR, password: PASSWORD });
+    expect(blocked.status).toBe(429);
+    expect(blocked.body).toEqual({ error: RATE_LIMIT_MESSAGE });
+  });
+
+  it('blocks the 3rd register from the same IP with 429 when registerPerIp is 2', async () => {
+    const { app } = setupWithLimits({ registerPerIp: 2 });
+
+    const r1 = await request(app).post('/auth/register').send({ email: 'a@example.com', password: PASSWORD });
+    const r2 = await request(app).post('/auth/register').send({ email: 'b@example.com', password: PASSWORD });
+    const r3 = await request(app).post('/auth/register').send({ email: 'c@example.com', password: PASSWORD });
+
+    expect(r1.status).toBe(201);
+    expect(r2.status).toBe(201);
+    expect(r3.status).toBe(429);
+    expect(r3.body).toEqual({ error: RATE_LIMIT_MESSAGE });
+  });
+
+  /** Builds an app with TRUST_PROXY=2 (frontend rewrite + platform proxy) and restores the variable afterwards. */
+  function withTrustProxy<T>(fn: () => T): T {
+    const previous = process.env.TRUST_PROXY;
+    process.env.TRUST_PROXY = '2';
+    try {
+      return fn();
+    } finally {
+      if (previous === undefined) delete process.env.TRUST_PROXY;
+      else process.env.TRUST_PROXY = previous;
+    }
+  }
+
+  /** X-Forwarded-For with a distinct client IP per n (trust proxy 2 takes the first entry as the client). */
+  const fakeIp = (n: number): string => `10.0.0.${n}, 203.0.113.${n}`;
+
+  it('lets the mentor in after a scanner sends 60 invalid/duplicate registers and 150 failed logins from the same IP (default limits)', async () => {
+    const { app } = setupWithLimits();
+    const seed = await request(app).post('/auth/register').send({ email: 'dup@example.com', password: PASSWORD });
+    expect(seed.status).toBe(201);
+
+    for (let i = 0; i < 60; i += 1) {
+      const body = i % 2 === 0 ? { email: 'dup@example.com', password: PASSWORD } : { email: `bad${i}`, password: PASSWORD };
+      const res = await request(app).post('/auth/register').send(body);
+      expect(res.status).toBe(i % 2 === 0 ? 409 : 400);
+    }
+    for (let i = 0; i < 150; i += 1) {
+      const res = await request(app).post('/auth/login').send(bad(`random${i}@example.com`));
+      expect(res.status).toBe(401);
+    }
+
+    const agent = request.agent(app);
+    expect((await agent.post('/auth/register').send({ email: MENTOR, password: PASSWORD })).status).toBe(201);
+    expect((await agent.get('/auth/me')).status).toBe(200);
+    expect((await agent.post('/auth/logout')).status).toBe(204);
+    expect((await agent.post('/auth/login').send({ email: MENTOR, password: PASSWORD })).status).toBe(200);
+    expect((await agent.get('/auth/me')).status).toBe(200);
+  }, 60_000);
+
+  it('does not count failed registers against registerPerIp: 10 invalid, then 2 valid pass and the 3rd valid gets 429', async () => {
+    const { app } = setupWithLimits({ registerPerIp: 2 });
+
+    for (let i = 0; i < 10; i += 1) {
+      const res = await request(app).post('/auth/register').send({ email: `invalid${i}`, password: PASSWORD });
+      expect(res.status).toBe(400);
+    }
+
+    const r1 = await request(app).post('/auth/register').send({ email: 'a@example.com', password: PASSWORD });
+    const r2 = await request(app).post('/auth/register').send({ email: 'b@example.com', password: PASSWORD });
+    const r3 = await request(app).post('/auth/register').send({ email: 'c@example.com', password: PASSWORD });
+    expect(r1.status).toBe(201);
+    expect(r2.status).toBe(201);
+    expect(r3.status).toBe(429);
+    expect(r3.body).toEqual({ error: RATE_LIMIT_MESSAGE });
+  });
+
+  it('does not count failed logins against loginPerIp: 10 failed, then 2 correct pass and the 3rd correct gets 429', async () => {
+    const { app } = setupWithLimits({ loginPerIp: 2 });
+    await request(app).post('/auth/register').send({ email: MENTOR, password: PASSWORD });
+
+    for (let i = 0; i < 10; i += 1) {
+      expect((await request(app).post('/auth/login').send(bad(`nobody${i}@example.com`))).status).toBe(401);
+    }
+
+    const ok = { email: MENTOR, password: PASSWORD };
+    expect((await request(app).post('/auth/login').send(ok)).status).toBe(200);
+    expect((await request(app).post('/auth/login').send(ok)).status).toBe(200);
+    const third = await request(app).post('/auth/login').send(ok);
+    expect(third.status).toBe(429);
+    expect(third.body).toEqual({ error: RATE_LIMIT_MESSAGE });
+  });
+
+  it('stops brute force against one email from rotating IPs with loginPerEmail, even with the right password', async () => {
+    const app = withTrustProxy(() => setupWithLimits({ loginPerEmail: 3 }).app);
+    await request(app).post('/auth/register').set('X-Forwarded-For', fakeIp(1)).send({ email: MENTOR, password: PASSWORD });
+
+    for (let i = 10; i < 13; i += 1) {
+      const res = await request(app).post('/auth/login').set('X-Forwarded-For', fakeIp(i)).send(bad(MENTOR));
+      expect(res.status).toBe(401);
+    }
+
+    const blocked = await request(app)
+      .post('/auth/login')
+      .set('X-Forwarded-For', fakeIp(99))
+      .send({ email: MENTOR, password: PASSWORD });
+    expect(blocked.status).toBe(429);
+    expect(blocked.body).toEqual({ error: RATE_LIMIT_MESSAGE });
+  });
+
+  it('does not let one insistent IP lock the account for everyone: the mentor logs in from another IP', async () => {
+    const app = withTrustProxy(() => setupWithLimits({ loginPerAccount: 3, loginPerEmail: 5 }).app);
+    await request(app).post('/auth/register').set('X-Forwarded-For', fakeIp(1)).send({ email: MENTOR, password: PASSWORD });
+
+    for (let i = 0; i < 20; i += 1) {
+      const res = await request(app).post('/auth/login').set('X-Forwarded-For', fakeIp(50)).send(bad(MENTOR));
+      expect(res.status).toBe(i < 3 ? 401 : 429);
+    }
+
+    const mentor = await request(app)
+      .post('/auth/login')
+      .set('X-Forwarded-For', fakeIp(77))
+      .send({ email: MENTOR, password: PASSWORD });
+    expect(mentor.status).toBe(200);
+  });
+
+  it('answers 400 (not 429 from loginPerEmail) to 40 login bodies without a string email', async () => {
+    const { app } = setupWithLimits({ loginPerEmail: 3, loginPerAccount: 1000 });
+
+    for (let i = 0; i < 40; i += 1) {
+      const res = await request(app).post('/auth/login').send({ email: 123, password: 'x' });
+      expect(res.status).toBe(400);
+    }
+  });
+});
+
+describe('auth: session cap', () => {
+  it('keeps at most 10 active sessions per user: the oldest of 11 logins is revoked and the newest works', async () => {
+    const { app } = setupWithLimits({ loginPerIp: 1000, loginPerAccount: 1000 });
+    await request(app).post('/auth/register').send({ email: EMAIL, password: PASSWORD });
+
+    const cookies: string[] = [];
+    for (let i = 0; i < 11; i += 1) {
+      const res = await request(app).post('/auth/login').send({ email: EMAIL, password: PASSWORD });
+      expect(res.status).toBe(200);
+      cookies.push(`sid=${sidValue(res)}`);
+    }
+
+    const first = cookies[0] ?? '';
+    const last = cookies[cookies.length - 1] ?? '';
+    expect((await request(app).get('/auth/me').set('Cookie', first)).status).toBe(401);
+    expect((await request(app).get('/auth/me').set('Cookie', last)).status).toBe(200);
+  });
+});
+
+describe('auth: email normalization on login', () => {
+  it('logs in with "mentor@example.com" after registering with "  Mentor@Example.COM "', async () => {
+    const { app } = setupWithLimits();
+    const reg = await request(app).post('/auth/register').send({ email: '  Mentor@Example.COM ', password: PASSWORD });
+    expect(reg.status).toBe(201);
+    expect(reg.body.user.email).toBe('mentor@example.com');
+
+    const login = await request(app).post('/auth/login').send({ email: 'mentor@example.com', password: PASSWORD });
+    expect(login.status).toBe(200);
+    expect(login.body.user.id).toBe(reg.body.user.id);
+  });
+});
+
+describe('auth: CSRF with Sec-Fetch-Site and Referer', () => {
+  async function registered(): Promise<{ app: ReturnType<typeof createApp>; cookie: string }> {
+    const { app } = setup();
+    const reg = await request(app).post('/auth/register').send({ email: EMAIL, password: PASSWORD });
+    return { app, cookie: `sid=${sidValue(reg)}` };
+  }
+
+  it('rejects logout with a session cookie, no Origin and Sec-Fetch-Site cross-site, and keeps the session alive', async () => {
+    const { app, cookie } = await registered();
+
+    const res = await request(app).post('/auth/logout').set('Cookie', cookie).set('Sec-Fetch-Site', 'cross-site');
+    expect(res.status).toBe(403);
+    expect(res.body).toEqual({ error: 'Acceso denegado' });
+
+    expect((await request(app).get('/auth/me').set('Cookie', cookie)).status).toBe(200);
+  });
+
+  it('rejects logout with a session cookie, no Origin, no Sec-Fetch-Site and a Referer from another site', async () => {
+    const { app, cookie } = await registered();
+
+    const res = await request(app)
+      .post('/auth/logout')
+      .set('Cookie', cookie)
+      .set('Referer', `${EVIL_ORIGIN}/x`);
+    expect(res.status).toBe(403);
+    expect((await request(app).get('/auth/me').set('Cookie', cookie)).status).toBe(200);
+  });
+
+  it('allows logout with a session cookie and a Referer from the allowed origin', async () => {
+    const { app, cookie } = await registered();
+
+    const res = await request(app)
+      .post('/auth/logout')
+      .set('Cookie', cookie)
+      .set('Referer', `${ALLOWED_ORIGIN}/page`);
+    expect(res.status).toBe(204);
+  });
+
+  it('does not block by CSRF a login without cookie and Origin that carries Sec-Fetch-Site cross-site', async () => {
+    const { app } = setup();
+    await request(app).post('/auth/register').send({ email: EMAIL, password: PASSWORD });
+
+    const res = await request(app)
+      .post('/auth/login')
+      .set('Sec-Fetch-Site', 'cross-site')
+      .send({ email: EMAIL, password: PASSWORD });
+    expect(res.status).toBe(200);
+  });
+});
+
+describe('auth: Secure cookie flag', () => {
+  it('adds Secure to the sid cookie when COOKIE_SECURE=true', async () => {
+    process.env.COOKIE_SECURE = 'true';
+    try {
+      const { app } = setup();
+      const reg = await request(app).post('/auth/register').send({ email: EMAIL, password: PASSWORD });
+      expect(reg.status).toBe(201);
+      expect(sidCookie(reg)).toMatch(/;\s*Secure/i);
+
+      const login = await request(app).post('/auth/login').send({ email: EMAIL, password: PASSWORD });
+      expect(sidCookie(login)).toMatch(/;\s*Secure/i);
+    } finally {
+      delete process.env.COOKIE_SECURE;
     }
   });
 });

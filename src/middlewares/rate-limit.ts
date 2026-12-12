@@ -10,13 +10,20 @@ export interface RateLimitRule {
   windowMs: number;
 }
 
-/** Auth limiters. Each createApp() call builds its own in-memory stores (clean counters per test app). */
+/**
+ * Auth limiters. Each createApp() call builds its own in-memory stores (clean counters per test app).
+ * Per-IP limiters only count successful requests, so a scanner fuzzing /auth/* (400/401/409)
+ * from the same IP or NAT cannot lock out a real user. Brute force is stopped by the
+ * failed-attempt limiters keyed by email, which do not depend only on the (spoofable) IP.
+ */
 export interface AuthRateLimits {
   /** Failed logins per IP + normalized email (successful ones do not count). */
   loginPerAccount: RateLimitRule;
-  /** Every login attempt per IP, successful or not. */
+  /** Failed logins per normalized email, from any IP (successful ones do not count). */
+  loginPerEmail: RateLimitRule;
+  /** Successful logins per IP (failed ones do not count). */
   loginPerIp: RateLimitRule;
-  /** Every register attempt per IP. */
+  /** Successful registers per IP (failed ones, e.g. 400/409, do not count). */
   registerPerIp: RateLimitRule;
 }
 
@@ -25,30 +32,49 @@ function clientIpKey(req: Request): string {
   return ipKeyGenerator(req.ip ?? '');
 }
 
+/** Normalized email from the body (trim + lowercase), or undefined if it is not a string. */
+function bodyEmail(req: Request): string | undefined {
+  const body: unknown = req.body;
+  if (!body || typeof body !== 'object') return undefined;
+  const email = (body as Record<string, unknown>).email;
+  return typeof email === 'string' ? email.trim().toLowerCase() : undefined;
+}
+
+function hashEmail(email: string): string {
+  return createHash('sha256').update(email).digest('hex');
+}
+
 /** IP + normalized email (hashed to keep keys bounded). Without a string email, just the IP. */
 function ipAndEmailKey(req: Request): string {
-  const body: unknown = req.body;
-  const email =
-    body && typeof body === 'object' && typeof (body as Record<string, unknown>).email === 'string'
-      ? ((body as Record<string, unknown>).email as string).trim().toLowerCase()
-      : undefined;
+  const email = bodyEmail(req);
   const ip = clientIpKey(req);
   if (email === undefined) return ip;
-  return `${ip}|${createHash('sha256').update(email).digest('hex')}`;
+  return `${ip}|${hashEmail(email)}`;
 }
+
+/** Normalized email only (hashed). Only used when the body carries a string email (see skip). */
+function emailKey(req: Request): string {
+  return `email|${hashEmail(bodyEmail(req) ?? '')}`;
+}
+
+type Count = 'successful' | 'failed';
 
 function limiter(
   rule: RateLimitRule,
   keyGenerator: (req: Request) => string,
-  skipSuccessfulRequests: boolean,
+  count: Count,
+  skip?: (req: Request) => boolean,
 ): RequestHandler {
   return rateLimit({
     windowMs: rule.windowMs,
     limit: rule.max,
     standardHeaders: 'draft-8',
     legacyHeaders: false,
-    skipSuccessfulRequests,
+    // Responses < 400 are "successful". A 429 (from this or a later limiter) is "failed".
+    skipSuccessfulRequests: count === 'failed',
+    skipFailedRequests: count === 'successful',
     keyGenerator,
+    ...(skip ? { skip } : {}),
     handler: (_req, res) => {
       res.status(429).json({ error: RATE_LIMIT_MESSAGE });
     },
@@ -56,7 +82,7 @@ function limiter(
 }
 
 export interface AuthRateLimiters {
-  /** Chain for POST /auth/login: global per-IP cap first, then failed attempts per IP + email. */
+  /** Chain for POST /auth/login: successful per IP, then failed per IP + email, then failed per email. */
   login: RequestHandler[];
   register: RequestHandler[];
 }
@@ -64,9 +90,13 @@ export interface AuthRateLimiters {
 export function createAuthRateLimiters(limits: AuthRateLimits): AuthRateLimiters {
   return {
     login: [
-      limiter(limits.loginPerIp, clientIpKey, false),
-      limiter(limits.loginPerAccount, ipAndEmailKey, true),
+      limiter(limits.loginPerIp, clientIpKey, 'successful'),
+      // loginPerAccount runs before loginPerEmail on purpose: once a single IP exhausts its
+      // per-account budget it is rejected here and its extra attempts never reach (nor inflate)
+      // the global per-email counter, so one noisy IP cannot lock the account for everyone.
+      limiter(limits.loginPerAccount, ipAndEmailKey, 'failed'),
+      limiter(limits.loginPerEmail, emailKey, 'failed', (req) => bodyEmail(req) === undefined),
     ],
-    register: [limiter(limits.registerPerIp, clientIpKey, false)],
+    register: [limiter(limits.registerPerIp, clientIpKey, 'successful')],
   };
 }

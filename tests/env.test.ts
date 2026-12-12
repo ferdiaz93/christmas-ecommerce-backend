@@ -23,7 +23,23 @@ function thrownMessage(fn: () => unknown): string {
 }
 
 // Variables read by src/config/env.ts; these are the only ones the tests touch.
-const CONFIG_KEYS = ['DATABASE_URL', 'PORT', 'NODE_ENV', 'CORS_ORIGIN'] as const;
+const CONFIG_KEYS = [
+  'DATABASE_URL',
+  'PORT',
+  'NODE_ENV',
+  'CORS_ORIGIN',
+  'TRUST_PROXY',
+  'COOKIE_SECURE',
+  'COOKIE_SAMESITE',
+  'RATE_LIMIT_LOGIN_FAILED_MAX',
+  'RATE_LIMIT_LOGIN_FAILED_WINDOW_MINUTES',
+  'RATE_LIMIT_LOGIN_EMAIL_MAX',
+  'RATE_LIMIT_LOGIN_EMAIL_WINDOW_MINUTES',
+  'RATE_LIMIT_LOGIN_IP_MAX',
+  'RATE_LIMIT_LOGIN_IP_WINDOW_MINUTES',
+  'RATE_LIMIT_REGISTER_IP_MAX',
+  'RATE_LIMIT_REGISTER_IP_WINDOW_MINUTES',
+] as const;
 
 // Each test starts from a known-good environment, independent of the developer's .env.
 beforeEach(() => {
@@ -33,6 +49,17 @@ beforeEach(() => {
     PORT: undefined,
     NODE_ENV: 'test',
     CORS_ORIGIN: undefined,
+    TRUST_PROXY: undefined,
+    COOKIE_SECURE: undefined,
+    COOKIE_SAMESITE: undefined,
+    RATE_LIMIT_LOGIN_FAILED_MAX: undefined,
+    RATE_LIMIT_LOGIN_FAILED_WINDOW_MINUTES: undefined,
+    RATE_LIMIT_LOGIN_EMAIL_MAX: undefined,
+    RATE_LIMIT_LOGIN_EMAIL_WINDOW_MINUTES: undefined,
+    RATE_LIMIT_LOGIN_IP_MAX: undefined,
+    RATE_LIMIT_LOGIN_IP_WINDOW_MINUTES: undefined,
+    RATE_LIMIT_REGISTER_IP_MAX: undefined,
+    RATE_LIMIT_REGISTER_IP_WINDOW_MINUTES: undefined,
   });
 });
 
@@ -86,7 +113,7 @@ describe('CORS_ORIGIN validation', () => {
   });
 
   it('accepts an explicit CORS_ORIGIN when NODE_ENV is production', async () => {
-    setEnv({ NODE_ENV: 'production', CORS_ORIGIN: 'https://shop.example.com' });
+    setEnv({ NODE_ENV: 'production', CORS_ORIGIN: 'https://shop.example.com', TRUST_PROXY: '1' });
     const { getHttpEnv } = await import('../src/config/env.js');
 
     expect(getHttpEnv().CORS_ORIGIN).toEqual(['https://shop.example.com']);
@@ -98,6 +125,141 @@ describe('CORS_ORIGIN validation', () => {
 
     expect(getHttpEnv().CORS_ORIGIN).toEqual(['http://localhost:5173']);
   });
+});
+
+describe('COOKIE_SECURE validation', () => {
+  it('defaults to true outside test (NODE_ENV=development)', async () => {
+    setEnv({ NODE_ENV: 'development' });
+    const { getHttpEnv } = await import('../src/config/env.js');
+
+    expect(getHttpEnv().COOKIE_SECURE).toBe(true);
+  });
+
+  it('defaults to false when NODE_ENV is test', async () => {
+    setEnv({ NODE_ENV: 'test' });
+    const { getHttpEnv } = await import('../src/config/env.js');
+
+    expect(getHttpEnv().COOKIE_SECURE).toBe(false);
+  });
+
+  it('accepts an explicit "false"', async () => {
+    setEnv({ NODE_ENV: 'development', COOKIE_SECURE: 'false' });
+    const { getHttpEnv } = await import('../src/config/env.js');
+
+    expect(getHttpEnv().COOKIE_SECURE).toBe(false);
+  });
+
+  it('rejects an invalid value such as "yes"', async () => {
+    setEnv({ COOKIE_SECURE: 'yes' });
+    const { getHttpEnv } = await import('../src/config/env.js');
+
+    expect(thrownMessage(() => getHttpEnv())).toContain('COOKIE_SECURE');
+  });
+
+  it('rejects COOKIE_SAMESITE=none together with COOKIE_SECURE=false', async () => {
+    setEnv({ COOKIE_SAMESITE: 'none', COOKIE_SECURE: 'false' });
+    const { getHttpEnv } = await import('../src/config/env.js');
+
+    expect(thrownMessage(() => getHttpEnv())).toContain('COOKIE_SECURE');
+  });
+});
+
+describe('TRUST_PROXY validation', () => {
+  it('is required when NODE_ENV is production', async () => {
+    setEnv({ NODE_ENV: 'production', CORS_ORIGIN: 'https://shop.example.com', TRUST_PROXY: undefined });
+    const { getHttpEnv } = await import('../src/config/env.js');
+
+    const message = thrownMessage(() => getHttpEnv());
+
+    expect(message).toContain('TRUST_PROXY');
+    expect(message).toMatch(/required in production/);
+  });
+
+  it('accepts an explicit "false" in production', async () => {
+    setEnv({ NODE_ENV: 'production', CORS_ORIGIN: 'https://shop.example.com', TRUST_PROXY: 'false' });
+    const { getHttpEnv } = await import('../src/config/env.js');
+
+    expect(getHttpEnv().TRUST_PROXY).toBe(false);
+  });
+
+  it('accepts a hop count of "1" in production', async () => {
+    setEnv({ NODE_ENV: 'production', CORS_ORIGIN: 'https://shop.example.com', TRUST_PROXY: '1' });
+    const { getHttpEnv } = await import('../src/config/env.js');
+
+    expect(getHttpEnv().TRUST_PROXY).toBe(1);
+  });
+
+  for (const value of ['true', 'TRUE', '0.0.0.0/0', '::/0']) {
+    it(`rejects the value "${value}" because it trusts every address`, async () => {
+      setEnv({ TRUST_PROXY: value });
+      const { getHttpEnv } = await import('../src/config/env.js');
+
+      expect(thrownMessage(() => getHttpEnv())).toContain('TRUST_PROXY');
+    });
+  }
+
+  for (const value of ['::/7', '::/80', '::ffff:0:0/96', '128.0.0.0/1', '8.8.8.8']) {
+    it(`rejects the value "${value}" because it trusts public addresses`, async () => {
+      setEnv({ TRUST_PROXY: value });
+      const { getHttpEnv } = await import('../src/config/env.js');
+
+      expect(thrownMessage(() => getHttpEnv())).toContain('TRUST_PROXY');
+    });
+  }
+
+  it('accepts the hop count "2"', async () => {
+    setEnv({ TRUST_PROXY: '2' });
+    const { getHttpEnv } = await import('../src/config/env.js');
+
+    expect(getHttpEnv().TRUST_PROXY).toBe(2);
+  });
+
+  for (const value of ['fc00::/7', 'loopback, linklocal, uniquelocal']) {
+    it(`accepts the private list "${value}"`, async () => {
+      setEnv({ TRUST_PROXY: value });
+      const { getHttpEnv } = await import('../src/config/env.js');
+
+      expect(() => getHttpEnv()).not.toThrow();
+      expect(typeof getHttpEnv().TRUST_PROXY).toBe('string');
+    });
+  }
+
+  for (const value of ['loopback', '10.0.0.0/8']) {
+    it(`accepts the value "${value}"`, async () => {
+      setEnv({ TRUST_PROXY: value });
+      const { getHttpEnv } = await import('../src/config/env.js');
+
+      expect(getHttpEnv().TRUST_PROXY).toBe(value);
+    });
+  }
+});
+
+describe('RATE_LIMIT_LOGIN_EMAIL validation', () => {
+  it('uses the defaults 30 attempts / 15 minutes when unset', async () => {
+    const { getHttpEnv } = await import('../src/config/env.js');
+    const env = getHttpEnv();
+
+    expect(env.RATE_LIMIT_LOGIN_EMAIL_MAX).toBe(30);
+    expect(env.RATE_LIMIT_LOGIN_EMAIL_WINDOW_MINUTES).toBe(15);
+  });
+
+  it('respects valid RATE_LIMIT_LOGIN_EMAIL_MAX and _WINDOW_MINUTES values', async () => {
+    setEnv({ RATE_LIMIT_LOGIN_EMAIL_MAX: '7', RATE_LIMIT_LOGIN_EMAIL_WINDOW_MINUTES: '45' });
+    const { getHttpEnv } = await import('../src/config/env.js');
+    const env = getHttpEnv();
+
+    expect(env.RATE_LIMIT_LOGIN_EMAIL_MAX).toBe(7);
+    expect(env.RATE_LIMIT_LOGIN_EMAIL_WINDOW_MINUTES).toBe(45);
+  });
+
+  for (const value of ['0', 'abc']) {
+    it(`rejects RATE_LIMIT_LOGIN_EMAIL_MAX="${value}"`, async () => {
+      setEnv({ RATE_LIMIT_LOGIN_EMAIL_MAX: value });
+      const { getHttpEnv } = await import('../src/config/env.js');
+
+      expect(thrownMessage(() => getHttpEnv())).toContain('RATE_LIMIT_LOGIN_EMAIL_MAX');
+    });
+  }
 });
 
 describe('DATABASE_URL validation', () => {

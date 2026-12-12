@@ -1,3 +1,5 @@
+import { BlockList, isIP } from 'node:net';
+import express from 'express';
 import { z } from 'zod';
 
 const limitMax = (def: number) => z.coerce.number().int().min(1).max(100_000).default(def);
@@ -16,9 +18,11 @@ const baseSchema = z.object({
     .default('lax'),
   RATE_LIMIT_LOGIN_FAILED_MAX: limitMax(5),
   RATE_LIMIT_LOGIN_FAILED_WINDOW_MINUTES: limitWindow(15),
-  RATE_LIMIT_LOGIN_IP_MAX: limitMax(100),
+  RATE_LIMIT_LOGIN_EMAIL_MAX: limitMax(30),
+  RATE_LIMIT_LOGIN_EMAIL_WINDOW_MINUTES: limitWindow(15),
+  RATE_LIMIT_LOGIN_IP_MAX: limitMax(50),
   RATE_LIMIT_LOGIN_IP_WINDOW_MINUTES: limitWindow(15),
-  RATE_LIMIT_REGISTER_IP_MAX: limitMax(30),
+  RATE_LIMIT_REGISTER_IP_MAX: limitMax(20),
   RATE_LIMIT_REGISTER_IP_WINDOW_MINUTES: limitWindow(60),
 });
 
@@ -38,10 +42,13 @@ export interface Env {
   /** Failed logins per IP + normalized email in the window. */
   RATE_LIMIT_LOGIN_FAILED_MAX: number;
   RATE_LIMIT_LOGIN_FAILED_WINDOW_MINUTES: number;
-  /** All logins (successful or not) per IP in the window. */
+  /** Failed logins per normalized email (any IP) in the window. */
+  RATE_LIMIT_LOGIN_EMAIL_MAX: number;
+  RATE_LIMIT_LOGIN_EMAIL_WINDOW_MINUTES: number;
+  /** Successful logins per IP in the window (failed ones do not count). */
   RATE_LIMIT_LOGIN_IP_MAX: number;
   RATE_LIMIT_LOGIN_IP_WINDOW_MINUTES: number;
-  /** All register attempts per IP in the window. */
+  /** Successful registers per IP in the window (failed ones do not count). */
   RATE_LIMIT_REGISTER_IP_MAX: number;
   RATE_LIMIT_REGISTER_IP_WINDOW_MINUTES: number;
 }
@@ -49,6 +56,8 @@ export interface Env {
 const RATE_LIMIT_KEYS = [
   'RATE_LIMIT_LOGIN_FAILED_MAX',
   'RATE_LIMIT_LOGIN_FAILED_WINDOW_MINUTES',
+  'RATE_LIMIT_LOGIN_EMAIL_MAX',
+  'RATE_LIMIT_LOGIN_EMAIL_WINDOW_MINUTES',
   'RATE_LIMIT_LOGIN_IP_MAX',
   'RATE_LIMIT_LOGIN_IP_WINDOW_MINUTES',
   'RATE_LIMIT_REGISTER_IP_MAX',
@@ -95,8 +104,10 @@ function parseCorsOrigins(raw: string | undefined, nodeEnv: string): { value: st
 /**
  * TRUST_PROXY: "false"/"0" -> false; positive integer -> hop count; otherwise a comma-separated
  * list of addresses, subnets or Express names (loopback, linklocal, uniquelocal).
- * Values that trust every address ("true", 0.0.0.0/0, ::/0, ...) are rejected: they let clients
- * spoof their IP and bypass rate limits. Required (may be "false") when NODE_ENV=production.
+ * Values that trust public addresses ("true", 0.0.0.0/0, ::/0, ::/7, ::ffff:0:0/96...) are rejected:
+ * they let clients spoof their IP and bypass rate limits. Required (may be "false") when
+ * NODE_ENV=production. Typical hop count: 2 with the frontend /api rewrite + the backend platform
+ * proxy, 1 with only the platform proxy.
  */
 function parseTrustProxy(
   raw: string | undefined,
@@ -109,7 +120,8 @@ function parseTrustProxy(
         value: false,
         problem: {
           path: 'TRUST_PROXY',
-          message: 'is required in production: use a hop count (e.g. 1 behind Render/Railway/Fly) or "false" without a proxy',
+          message:
+            'is required in production: use the number of proxies in front of the backend (typically 2 with the frontend /api rewrite + the platform proxy, 1 with only the platform proxy; verify it on your platform) or "false" without a proxy. Too low and every client shares the frontend proxy IP; too high and clients can spoof their IP',
         },
       };
     }
@@ -124,7 +136,10 @@ function parseTrustProxy(
   if (v.toLowerCase() === 'true') {
     return {
       value: false,
-      problem: { path: 'TRUST_PROXY', message: '"true" is not allowed; use a hop count (e.g. 1) or explicit addresses' },
+      problem: {
+        path: 'TRUST_PROXY',
+        message: '"true" is not allowed; use a hop count (typically 2 with the frontend /api rewrite, 1 without) or explicit addresses',
+      },
     };
   }
   const entries = v
@@ -134,16 +149,74 @@ function parseTrustProxy(
   if (entries.length === 0 || !entries.every((e) => /^[0-9a-zA-Z.:/]+$/.test(e))) {
     return { value: false, problem: { path: 'TRUST_PROXY', message: 'invalid value' } };
   }
-  if (entries.some(isTooWideSubnet)) {
+  const value = entries.join(',');
+  const wide = entries.some(isTooWideSubnet) || entries.some(subnetCoversPublicAddress);
+  const trusted = wide ? true : trustsPublicAddress(value);
+  if (trusted === undefined) {
+    return { value: false, problem: { path: 'TRUST_PROXY', message: 'invalid value' } };
+  }
+  if (trusted) {
     return {
       value: false,
       problem: {
         path: 'TRUST_PROXY',
-        message: 'subnet too wide (e.g. 0.0.0.0/0 or ::/0 trusts everyone); use a hop count or narrower subnets',
+        message:
+          'trusts public addresses (e.g. 0.0.0.0/0, ::/0, ::/7 or ::ffff:0:0/96); use a hop count or narrower private subnets',
       },
     };
   }
-  return { value: entries.join(',') };
+  return { value };
+}
+
+/** Public IPv4, IPv4-mapped IPv6 and IPv6 addresses that a trust list must never trust. */
+const PUBLIC_PROBE_ADDRESSES = ['8.8.8.8', '::ffff:8.8.8.8', '1.1.1.1', '::ffff:1.1.1.1', '2001:4860:4860::8888'];
+
+/**
+ * Version-independent check of a single address/CIDR entry with node:net BlockList, which compares
+ * raw 128-bit IPv6 values: catches IPv6 subnets that contain the IPv4-mapped range (::/7, ::/80,
+ * ::ffff:0:0/96...) even if a proxy-addr version stops matching them against IPv4 clients.
+ * Names (loopback, linklocal, uniquelocal) and unparseable entries return false here.
+ */
+function subnetCoversPublicAddress(entry: string): boolean {
+  const slash = entry.indexOf('/');
+  const address = slash === -1 ? entry : entry.slice(0, slash);
+  const suffix = slash === -1 ? undefined : entry.slice(slash + 1);
+  const family = isIP(address);
+  if (family === 0) return false;
+  const type = family === 4 ? 'ipv4' : 'ipv6';
+  const max = family === 4 ? 32 : 128;
+  const prefix = suffix === undefined ? max : /^\d+$/.test(suffix) ? Number(suffix) : undefined;
+  if (prefix === undefined) return false; // dotted netmasks are handled by isTooWideSubnet and the probe
+  if (prefix < 1 || prefix > max) return true;
+  const list = new BlockList();
+  try {
+    list.addSubnet(address, prefix, type);
+  } catch {
+    return false;
+  }
+  return PUBLIC_PROBE_ADDRESSES.some((addr) => {
+    const addrFamily = isIP(addr) === 4 ? 'ipv4' : 'ipv6';
+    // BlockList keeps IPv4-mapped IPv6 as raw IPv6, so also check the mapped form of each IPv4.
+    if (addrFamily === 'ipv4' && list.check(`::ffff:${addr}`, 'ipv6')) return true;
+    return list.check(addr, addrFamily);
+  });
+}
+
+/**
+ * Compiles the list exactly as Express does and checks whether it trusts a public address at hop 0.
+ * Returns undefined if Express rejects the value (invalid address or subnet).
+ */
+function trustsPublicAddress(value: string): boolean | undefined {
+  try {
+    const probe = express();
+    probe.set('trust proxy', value);
+    const trust: unknown = probe.get('trust proxy fn');
+    if (typeof trust !== 'function') return undefined;
+    const fn = trust as (addr: string, i: number) => boolean;
+    return PUBLIC_PROBE_ADDRESSES.some((addr) => fn(addr, 0));
+  } catch {
+    return undefined;
+  }
 }
 
 /** Bits set in a dotted IPv4 netmask, or undefined if it is not one. */

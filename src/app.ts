@@ -18,12 +18,12 @@ export interface AppDependencies {
   repositories?: Repositories;
   /**
    * Overrides the auth rate limits (env RATE_LIMIT_*). A number sets only `max` and keeps the
-   * window from env. Example: createApp({ rateLimits: { loginPerAccount: 2, loginPerIp: 1000 } }).
+   * window from env. Example: createApp({ rateLimits: { loginPerAccount: 2, loginPerEmail: 10, loginPerIp: 1000 } }).
    */
   rateLimits?: Partial<Record<keyof AuthRateLimits, number | Partial<RateLimitRule>>>;
   /**
    * Legacy alias: sets `max` of loginPerAccount (failed logins per IP + email) and registerPerIp.
-   * loginPerIp keeps its own value. Entries in `rateLimits` take precedence.
+   * loginPerIp and loginPerEmail keep their own values. Entries in `rateLimits` take precedence.
    */
   authRateLimitMax?: number;
 }
@@ -36,6 +36,10 @@ function resolveRateLimits(env: HttpEnv, deps: AppDependencies): AuthRateLimits 
     loginPerAccount: {
       max: legacy ?? env.RATE_LIMIT_LOGIN_FAILED_MAX,
       windowMs: env.RATE_LIMIT_LOGIN_FAILED_WINDOW_MINUTES * MINUTE_MS,
+    },
+    loginPerEmail: {
+      max: env.RATE_LIMIT_LOGIN_EMAIL_MAX,
+      windowMs: env.RATE_LIMIT_LOGIN_EMAIL_WINDOW_MINUTES * MINUTE_MS,
     },
     loginPerIp: {
       max: env.RATE_LIMIT_LOGIN_IP_MAX,
