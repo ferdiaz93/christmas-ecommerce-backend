@@ -1,7 +1,7 @@
 import { Router, type RequestHandler } from 'express';
 import type { createAuthController } from '../controllers/auth.controller';
 import type { createProductController } from '../controllers/product.controller';
-import type { AuthRateLimits } from '../middlewares/rate-limit';
+import { createCatalogRateLimiter, type AppRateLimits } from '../middlewares/rate-limit';
 import { createAuthRouter } from './auth.routes';
 import { healthRouter } from './health.routes';
 import { createProductRouter } from './product.routes';
@@ -10,7 +10,7 @@ export interface RouterDeps {
   authController: ReturnType<typeof createAuthController>;
   /** Reusable middleware for protected routes; sets req.user. */
   requireAuth: RequestHandler;
-  rateLimits: AuthRateLimits;
+  rateLimits: AppRateLimits;
   productController: ReturnType<typeof createProductController>;
 }
 
@@ -24,6 +24,11 @@ export function createRouter(deps: RouterDeps): Router {
       rateLimits: deps.rateLimits,
     }),
   );
-  router.use(createProductRouter({ controller: deps.productController }));
+  router.use(
+    createProductRouter({
+      controller: deps.productController,
+      rateLimit: createCatalogRateLimiter(deps.rateLimits.catalogPerIp),
+    }),
+  );
   return router;
 }

@@ -3,6 +3,7 @@ import type { Request, RequestHandler } from 'express';
 import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 
 const RATE_LIMIT_MESSAGE = 'Demasiados intentos, esperá unos minutos y volvé a intentar';
+const CATALOG_RATE_LIMIT_MESSAGE = 'Demasiadas solicitudes, esperá un momento y volvé a intentar';
 
 export interface RateLimitRule {
   /** Requests allowed per window. */
@@ -25,6 +26,12 @@ export interface AuthRateLimits {
   loginPerIp: RateLimitRule;
   /** Successful registers per IP (failed ones, e.g. 400/409, do not count). */
   registerPerIp: RateLimitRule;
+}
+
+/** Every limit of the app: auth plus the public catalog. */
+export interface AppRateLimits extends AuthRateLimits {
+  /** Failed responses (>= 400) per IP to the public GET /products endpoints (successful ones do not count). */
+  catalogPerIp: RateLimitRule;
 }
 
 function clientIpKey(req: Request): string {
@@ -57,13 +64,14 @@ function emailKey(req: Request): string {
   return `email|${hashEmail(bodyEmail(req) ?? '')}`;
 }
 
-type Count = 'successful' | 'failed';
+type Count = 'successful' | 'failed' | 'all';
 
 function limiter(
   rule: RateLimitRule,
   keyGenerator: (req: Request) => string,
   count: Count,
   skip?: (req: Request) => boolean,
+  message: string = RATE_LIMIT_MESSAGE,
 ): RequestHandler {
   return rateLimit({
     windowMs: rule.windowMs,
@@ -76,7 +84,7 @@ function limiter(
     keyGenerator,
     ...(skip ? { skip } : {}),
     handler: (_req, res) => {
-      res.status(429).json({ error: RATE_LIMIT_MESSAGE });
+      res.status(429).json({ error: message });
     },
   });
 }
@@ -99,4 +107,15 @@ export function createAuthRateLimiters(limits: AuthRateLimits): AuthRateLimiters
     ],
     register: [limiter(limits.registerPerIp, clientIpKey, 'successful')],
   };
+}
+
+/**
+ * Generous per-IP limiter for the public catalog: one shared counter for list, categories and
+ * detail. Only failed responses (>= 400: 404 probes, 400 fuzzing, 429) count, so normal browsing
+ * never consumes it, even when many visitors share an IP (NAT, or a misconfigured TRUST_PROXY
+ * that makes everyone look like the frontend proxy). Once the budget is spent, every catalog
+ * request from that key gets 429 until the window resets. Only meant to slow down scanners.
+ */
+export function createCatalogRateLimiter(rule: RateLimitRule): RequestHandler {
+  return limiter(rule, clientIpKey, 'failed', undefined, CATALOG_RATE_LIMIT_MESSAGE);
 }

@@ -24,6 +24,7 @@ const baseSchema = z.object({
   RATE_LIMIT_LOGIN_IP_WINDOW_MINUTES: limitWindow(15),
   RATE_LIMIT_REGISTER_IP_MAX: limitMax(20),
   RATE_LIMIT_REGISTER_IP_WINDOW_MINUTES: limitWindow(60),
+  RATE_LIMIT_CATALOG_IP_MAX: limitMax(1200),
 });
 
 const DEFAULT_DEV_ORIGIN = 'http://localhost:5173';
@@ -51,6 +52,8 @@ export interface Env {
   /** Successful registers per IP in the window (failed ones do not count). */
   RATE_LIMIT_REGISTER_IP_MAX: number;
   RATE_LIMIT_REGISTER_IP_WINDOW_MINUTES: number;
+  /** Failed responses (>= 400) per IP per minute to the public GET /products endpoints. */
+  RATE_LIMIT_CATALOG_IP_MAX: number;
 }
 
 const RATE_LIMIT_KEYS = [
@@ -62,6 +65,7 @@ const RATE_LIMIT_KEYS = [
   'RATE_LIMIT_LOGIN_IP_WINDOW_MINUTES',
   'RATE_LIMIT_REGISTER_IP_MAX',
   'RATE_LIMIT_REGISTER_IP_WINDOW_MINUTES',
+  'RATE_LIMIT_CATALOG_IP_MAX',
 ] as const;
 
 type Problem = { path: string; message: string };

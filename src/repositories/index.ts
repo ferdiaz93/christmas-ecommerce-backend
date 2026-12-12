@@ -5,7 +5,7 @@ import { createPrismaUserRepository } from './prisma/user.repository';
 import type { Repositories } from './types';
 
 export type * from './types';
-export { EmailAlreadyExistsError, InvalidProductError } from './errors';
+export { EmailAlreadyExistsError, InvalidProductError, ProductSlugTakenError } from './errors';
 export { createMemoryProductRepository, createMemoryRepositories } from './memory';
 
 /**

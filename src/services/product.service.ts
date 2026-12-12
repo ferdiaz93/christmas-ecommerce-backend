@@ -1,5 +1,6 @@
 import { HttpError } from '../lib/http-error';
 import { PRODUCT_CATEGORIES, PRODUCT_CATEGORY_LABELS, type ProductCategory } from '../lib/product-categories';
+import { toSearchTerm } from '../lib/search-text';
 import type { ProductRecord, ProductRepository, ProductSort } from '../repositories/types';
 
 export const PRODUCT_NOT_FOUND = 'Producto no encontrado';
@@ -69,8 +70,12 @@ export function toPublicProduct(p: ProductRecord): PublicProduct {
 export function createProductService(products: ProductRepository): ProductService {
   return {
     async list(query) {
+      // %, _ and backslash are ignored in q. If nothing searchable is left (e.g. q="%"), the answer
+      // is "no results", never the full catalog. Repositories apply the same toSearchTerm again.
+      const q = query.q === undefined ? undefined : toSearchTerm(query.q);
+      if (q === '') return { items: [], page: query.page, limit: query.limit, total: 0, totalPages: 0 };
       const { items, total } = await products.listActive({
-        ...(query.q !== undefined && { q: query.q }),
+        ...(q !== undefined && { q }),
         ...(query.category !== undefined && { category: query.category }),
         ...(query.minPrice !== undefined && { minPriceCents: query.minPrice }),
         ...(query.maxPrice !== undefined && { maxPriceCents: query.maxPrice }),

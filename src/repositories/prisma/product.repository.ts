@@ -1,6 +1,6 @@
-import type { Prisma, PrismaClient } from '@prisma/client';
-import { validateProductInput } from '../../lib/product-input';
-import { buildProductSearchText, normalizeSearchText } from '../../lib/search-text';
+import { Prisma, type PrismaClient } from '@prisma/client';
+import { validateProductInput, validateProductPatch } from '../../lib/product-input';
+import { buildProductSearchText, toSearchTerm } from '../../lib/search-text';
 import type { ProductListFilters, ProductRepository, ProductSort } from '../types';
 
 const ORDER_BY: Record<ProductSort, Prisma.ProductOrderByWithRelationInput[]> = {
@@ -14,12 +14,13 @@ const ORDER_BY: Record<ProductSort, Prisma.ProductOrderByWithRelationInput[]> = 
 const OMIT = { searchText: true } as const;
 
 /**
- * Query builder only: `contains` is sent as a bound parameter and Prisma escapes % and _.
- * q is normalized like searchText (lowercase, no diacritics), so the match ignores case and accents.
+ * Query builder only: `contains` is sent as a bound parameter. The term comes from toSearchTerm:
+ * normalized like searchText (lowercase, no diacritics) and without %, _ and backslash, so no LIKE
+ * wildcard reaches the query even if Prisma's escaping changed. An empty term is handled by the caller.
  */
-function buildWhere(f: ProductListFilters): Prisma.ProductWhereInput {
+function buildWhere(f: ProductListFilters, term: string | undefined): Prisma.ProductWhereInput {
   const where: Prisma.ProductWhereInput = { isActive: true };
-  if (f.q !== undefined) where.searchText = { contains: normalizeSearchText(f.q) };
+  if (term !== undefined) where.searchText = { contains: term };
   if (f.category !== undefined) where.category = f.category;
   if (f.minPriceCents !== undefined || f.maxPriceCents !== undefined) {
     where.priceCents = {
@@ -34,8 +35,11 @@ function buildWhere(f: ProductListFilters): Prisma.ProductWhereInput {
 export function createPrismaProductRepository(getClient: () => PrismaClient): ProductRepository {
   return {
     async listActive(filters) {
+      const term = filters.q === undefined ? undefined : toSearchTerm(filters.q);
+      // A q made only of removed characters (e.g. "%") searches for nothing: no results.
+      if (term === '') return { items: [], total: 0 };
       const client = getClient();
-      const where = buildWhere(filters);
+      const where = buildWhere(filters, term);
       const [items, total] = await Promise.all([
         client.product.findMany({ where, omit: OMIT, orderBy: ORDER_BY[filters.sort], skip: filters.skip, take: filters.take }),
         client.product.count({ where }),
@@ -43,11 +47,14 @@ export function createPrismaProductRepository(getClient: () => PrismaClient): Pr
       return { items, total };
     },
 
-    findActiveByIdOrSlug: (idOrSlug) =>
-      getClient().product.findFirst({
-        where: { isActive: true, OR: [{ id: idOrSlug }, { slug: idOrSlug }] },
-        omit: OMIT,
-      }),
+    // The id wins: look it up first and only then by slug (slugs shaped like a cuid are also
+    // rejected on write, so in practice both can never match different products).
+    async findActiveByIdOrSlug(idOrSlug) {
+      const client = getClient();
+      const byId = await client.product.findFirst({ where: { id: idOrSlug, isActive: true }, omit: OMIT });
+      if (byId) return byId;
+      return client.product.findFirst({ where: { slug: idOrSlug, isActive: true }, omit: OMIT });
+    },
 
     async countActiveByCategory() {
       const rows = await getClient().product.groupBy({
@@ -66,6 +73,27 @@ export function createPrismaProductRepository(getClient: () => PrismaClient): Pr
         create: { ...valid, searchText },
         update: {},
         omit: OMIT,
+      });
+    },
+
+    async update(id, patch) {
+      const valid = validateProductPatch(patch);
+      const client = getClient();
+      if (Object.keys(valid).length === 0) return client.product.findUnique({ where: { id }, omit: OMIT });
+      return client.$transaction(async (tx) => {
+        // Row lock: a concurrent edit of name or description cannot leave searchText stale.
+        const rows = await tx.$queryRaw<{ name: string; description: string }[]>`
+          SELECT "name", "description" FROM "Product" WHERE "id" = ${id} FOR UPDATE`;
+        const current = rows[0];
+        if (!current) return null;
+        const data: Prisma.ProductUpdateInput = { ...valid };
+        if (valid.name !== undefined || valid.description !== undefined) {
+          data.searchText = buildProductSearchText(
+            valid.name ?? current.name,
+            valid.description ?? current.description,
+          );
+        }
+        return tx.product.update({ where: { id }, data, omit: OMIT });
       });
     },
   };

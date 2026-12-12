@@ -16,3 +16,15 @@ export class InvalidProductError extends Error {
     this.field = field;
   }
 }
+
+/**
+ * No longer thrown: the slug cannot be edited after creation (a patch with slug fails with
+ * InvalidProductError "unknownField"). Kept only so existing imports keep compiling; remove it
+ * once nothing imports it.
+ */
+export class ProductSlugTakenError extends Error {
+  constructor() {
+    super('Product slug already exists');
+    this.name = 'ProductSlugTakenError';
+  }
+}

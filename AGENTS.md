@@ -14,7 +14,7 @@ Backend de una tienda online de artículos navideños, hecho para una hackatón.
 ## Reglas
 
 - Código, nombres y commits en inglés; mensajes para el usuario en español.
-- Dinero siempre en **centavos (enteros)**, nunca en floats.
+- Dinero siempre en **centavos (enteros)**, nunca en floats. La moneda es pesos argentinos (ARS).
 - Todo precio, total y descuento se calcula **en el servidor**. Nunca se confía en precios, totales ni roles enviados por el cliente.
 - Las contraseñas se guardan hasheadas (bcrypt o argon2), nunca en texto plano ni en respuestas o logs.
 - Los secretos van en `.env` (que no se commitea); `.env.example` documenta las variables.
@@ -27,8 +27,9 @@ Backend de una tienda online de artículos navideños, hecho para una hackatón.
 - Sesión: cookie `httpOnly` `sid` con token opaco (en base solo se guarda su SHA-256). En producción: `NODE_ENV=production`, `COOKIE_SAMESITE=lax`, `COOKIE_SECURE=true`.
 - No usar `COOKIE_SAMESITE=none`: Safari, Brave y Firefox estricto bloquean las cookies de terceros.
 - `CORS_ORIGIN`: el dominio del frontend. El navegador manda ese `Origin` y la protección CSRF también lo usa.
-- `TRUST_PROXY`: obligatorio en producción. Es el número de proxies entre el cliente y el backend: con el rewrite del frontend + el proxy de la plataforma del backend el valor típico es `2`; sin rewrite (solo la plataforma), `1`. Hay que verificarlo en la plataforma elegida (mirar `req.ip` una vez desplegado). Un valor de menos hace que todos los clientes compartan la IP del proxy del frontend (un escáner limita a todos); uno de más permite falsificar la IP con `X-Forwarded-For`. Nunca `true`.
+- `TRUST_PROXY`: obligatorio en producción. Es el número de proxies entre el cliente y el backend: con el rewrite del frontend + el proxy de la plataforma del backend el valor típico es `2`; sin rewrite (solo la plataforma), `1`. Hay que verificarlo en la plataforma elegida (mirar `req.ip` una vez desplegado). Un valor de menos hace que todos los clientes compartan la IP del proxy del frontend (un escáner limita a todos); uno de más permite falsificar la IP con `X-Forwarded-For`. Nunca `true`. En `render.yaml` está como `sync: false`: hay que cargarlo en el panel de Render antes del primer deploy (sin él la app no arranca en producción).
 - Los dominios de preview de Vercel/Netlify tienen otro origen y reciben 403 por la protección CSRF: al mentor hay que darle el dominio de producción (o agregar el de preview a `CORS_ORIGIN`).
+- El build de Render (`render.yaml`) aplica las migraciones (`prisma:deploy`) y después corre el seed idempotente (`db:seed`, con `DIRECT_URL`). El seed solo crea los slugs que faltan y nunca modifica productos existentes: no pisa ediciones del admin porque el slug no se puede cambiar después de crear el producto, y no reactiva ni recrea productos dados de baja con `isActive=false`. Por eso el borrado desde el panel debe ser lógico (`isActive=false`), nunca un `DELETE`: un producto del seed borrado de verdad volvería a aparecer en el próximo deploy.
 - La lista completa de variables está en `.env.example`.
 
 ## Requisitos obligatorios (consigna)

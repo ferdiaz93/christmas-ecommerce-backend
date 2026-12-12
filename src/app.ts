@@ -8,7 +8,7 @@ import { createProductController } from './controllers/product.controller';
 import { createRequireAuth } from './middlewares/auth';
 import { originCheck } from './middlewares/csrf';
 import { errorHandler } from './middlewares/error-handler';
-import type { AuthRateLimits, RateLimitRule } from './middlewares/rate-limit';
+import type { AppRateLimits, RateLimitRule } from './middlewares/rate-limit';
 import { notFound } from './middlewares/not-found';
 import { createMemoryProductRepository, createPrismaRepositories, type Repositories } from './repositories';
 import { createRouter } from './routes';
@@ -19,10 +19,11 @@ export interface AppDependencies {
   /** Data access. Defaults to Prisma (lazy: no DB needed until the first query). */
   repositories?: Repositories;
   /**
-   * Overrides the auth rate limits (env RATE_LIMIT_*). A number sets only `max` and keeps the
+   * Overrides the rate limits (env RATE_LIMIT_*). A number sets only `max` and keeps the
    * window from env. Example: createApp({ rateLimits: { loginPerAccount: 2, loginPerEmail: 10, loginPerIp: 1000 } }).
+   * catalogPerIp: failed responses (>= 400) to the public GET /products endpoints (default 1200 per minute).
    */
-  rateLimits?: Partial<Record<keyof AuthRateLimits, number | Partial<RateLimitRule>>>;
+  rateLimits?: Partial<Record<keyof AppRateLimits, number | Partial<RateLimitRule>>>;
   /**
    * Legacy alias: sets `max` of loginPerAccount (failed logins per IP + email) and registerPerIp.
    * loginPerIp and loginPerEmail keep their own values. Entries in `rateLimits` take precedence.
@@ -32,9 +33,9 @@ export interface AppDependencies {
 
 const MINUTE_MS = 60 * 1000;
 
-function resolveRateLimits(env: HttpEnv, deps: AppDependencies): AuthRateLimits {
+function resolveRateLimits(env: HttpEnv, deps: AppDependencies): AppRateLimits {
   const legacy = deps.authRateLimitMax;
-  const base: AuthRateLimits = {
+  const base: AppRateLimits = {
     loginPerAccount: {
       max: legacy ?? env.RATE_LIMIT_LOGIN_FAILED_MAX,
       windowMs: env.RATE_LIMIT_LOGIN_FAILED_WINDOW_MINUTES * MINUTE_MS,
@@ -51,8 +52,12 @@ function resolveRateLimits(env: HttpEnv, deps: AppDependencies): AuthRateLimits 
       max: legacy ?? env.RATE_LIMIT_REGISTER_IP_MAX,
       windowMs: env.RATE_LIMIT_REGISTER_IP_WINDOW_MINUTES * MINUTE_MS,
     },
+    catalogPerIp: {
+      max: env.RATE_LIMIT_CATALOG_IP_MAX,
+      windowMs: MINUTE_MS,
+    },
   };
-  for (const key of Object.keys(base) as (keyof AuthRateLimits)[]) {
+  for (const key of Object.keys(base) as (keyof AppRateLimits)[]) {
     const override = deps.rateLimits?.[key];
     if (override === undefined) continue;
     base[key] = typeof override === 'number' ? { ...base[key], max: override } : { ...base[key], ...override };

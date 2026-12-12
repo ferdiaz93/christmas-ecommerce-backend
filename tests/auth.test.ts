@@ -30,6 +30,7 @@ const ENV_KEYS = [
   'RATE_LIMIT_LOGIN_IP_WINDOW_MINUTES',
   'RATE_LIMIT_REGISTER_IP_MAX',
   'RATE_LIMIT_REGISTER_IP_WINDOW_MINUTES',
+  'RATE_LIMIT_CATALOG_IP_MAX',
 ] as const;
 
 const originalEnv: Record<string, string | undefined> = {};

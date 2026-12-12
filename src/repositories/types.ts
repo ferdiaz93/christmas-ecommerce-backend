@@ -1,9 +1,9 @@
 import type { ProductCategory } from '../lib/product-categories';
-import type { ProductInput } from '../lib/product-input';
+import type { ProductInput, ProductPatch } from '../lib/product-input';
 
 export type Role = 'CUSTOMER' | 'ADMIN';
 export type { ProductCategory } from '../lib/product-categories';
-export type { ProductInput } from '../lib/product-input';
+export type { ProductInput, ProductPatch } from '../lib/product-input';
 
 /** Full user row. Contains the password hash: never send it in a response or write it to a log. */
 export interface UserRecord {
@@ -80,8 +80,9 @@ export type ProductSort = 'newest' | 'price_asc' | 'price_desc' | 'name_asc';
 /** Filters for the public catalog. Values are already validated; only active products are listed. */
 export interface ProductListFilters {
   /**
-   * Substring of name or description, ignoring case and accents (both sides normalized with
-   * normalizeSearchText from src/lib/search-text.ts). No wildcards or regex.
+   * Substring of name or description, ignoring case and accents. Repositories apply toSearchTerm
+   * (src/lib/search-text.ts): normalized like searchText, with %, _ and backslash removed. If nothing is
+   * left, no product matches. No wildcards or regex.
    */
   q?: string;
   category?: ProductCategory;
@@ -94,10 +95,19 @@ export interface ProductListFilters {
   take: number;
 }
 
+/**
+ * Every product write goes through createIfMissing or update of this repository: they validate
+ * the data (src/lib/product-input.ts) and keep the internal searchText column in sync with name
+ * and description. Do not write products any other way (no direct prisma.product.update/create,
+ * no raw SQL), or the search would work on stale text.
+ */
 export interface ProductRepository {
   /** Page of active products matching the filters, plus the total count of matches. */
   listActive(filters: ProductListFilters): Promise<{ items: ProductRecord[]; total: number }>;
-  /** Active product whose id or slug equals the value (exact match), or null. */
+  /**
+   * Active product whose id equals the value or, if there is none, whose slug equals it (exact
+   * match; the id wins), or null.
+   */
   findActiveByIdOrSlug(idOrSlug: string): Promise<ProductRecord | null>;
   /** Number of active products per category (categories without products are omitted). */
   countActiveByCategory(): Promise<Partial<Record<ProductCategory, number>>>;
@@ -106,6 +116,15 @@ export interface ProductRepository {
    * Validates the data first and throws InvalidProductError if it breaks the product rules.
    */
   createIfMissing(data: ProductInput): Promise<ProductRecord>;
+  /**
+   * The only way to edit a product (active or not). Applies a partial patch of the editable fields
+   * (name, description, priceCents, stock, imageUrl, category, isActive), validated with the same
+   * rules as createIfMissing. The slug is fixed after creation: a patch with slug (or any other
+   * unknown key) throws InvalidProductError with field "unknownField". searchText is recomputed
+   * whenever name or description changes. Returns the updated product, or null if no product has that id.
+   * Throws InvalidProductError (invalid field).
+   */
+  update(id: string, patch: ProductPatch): Promise<ProductRecord | null>;
 }
 
 export interface Repositories {

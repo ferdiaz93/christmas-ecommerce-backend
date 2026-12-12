@@ -6,17 +6,25 @@ services:
     runtime: node
     plan: free
     # Dev dependencies (typescript) are needed to build, even with NODE_ENV=production.
-    # Migrations run here because the free plan has no pre-deploy command.
-    buildCommand: npm ci --include=dev && npm run build && npm run prisma:deploy
+    # Migrations and the catalog seed run here because the free plan has no pre-deploy command.
+    # The seed is idempotent: it only creates the slugs that are missing and never updates existing
+    # rows. It does not overwrite admin edits because a product's slug cannot change after creation.
+    # Products must be retired with isActive=false, never DELETE: a deleted seed product would be
+    # created again on the next deploy. It uses DIRECT_URL (session pooler), like prisma migrate
+    # deploy. tsx comes from the dev dependencies.
+    buildCommand: npm ci --include=dev && npm run build && npm run prisma:deploy && npm run db:seed
     startCommand: npm start
     healthCheckPath: /health
     autoDeploy: true
     envVars:
       - key: NODE_ENV
         value: production
-      # Render sits behind one proxy hop; required by src/config/env.ts in production.
+      # Number of proxy hops between the client and the app. With the Vercel/Netlify rewrite of
+      # /api/* it is usually 2; without a rewrite (Render's proxy only), 1. Verify it on the platform
+      # (check req.ip once deployed). Set it in the Render dashboard: the app refuses to start in
+      # production if it is missing.
       - key: TRUST_PROXY
-        value: "1"
+        sync: false
       - key: COOKIE_SECURE
         value: "true"
       # Secrets and per-deploy values: Render asks for them when the Blueprint is created.

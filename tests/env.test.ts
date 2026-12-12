@@ -39,6 +39,7 @@ const CONFIG_KEYS = [
   'RATE_LIMIT_LOGIN_IP_WINDOW_MINUTES',
   'RATE_LIMIT_REGISTER_IP_MAX',
   'RATE_LIMIT_REGISTER_IP_WINDOW_MINUTES',
+  'RATE_LIMIT_CATALOG_IP_MAX',
 ] as const;
 
 // Each test starts from a known-good environment, independent of the developer's .env.
@@ -60,6 +61,7 @@ beforeEach(() => {
     RATE_LIMIT_LOGIN_IP_WINDOW_MINUTES: undefined,
     RATE_LIMIT_REGISTER_IP_MAX: undefined,
     RATE_LIMIT_REGISTER_IP_WINDOW_MINUTES: undefined,
+    RATE_LIMIT_CATALOG_IP_MAX: undefined,
   });
 });
 
@@ -258,6 +260,30 @@ describe('RATE_LIMIT_LOGIN_EMAIL validation', () => {
       const { getHttpEnv } = await import('../src/config/env.js');
 
       expect(thrownMessage(() => getHttpEnv())).toContain('RATE_LIMIT_LOGIN_EMAIL_MAX');
+    });
+  }
+});
+
+describe('RATE_LIMIT_CATALOG_IP_MAX validation', () => {
+  it('defaults to 1200 when unset', async () => {
+    const { getHttpEnv } = await import('../src/config/env.js');
+
+    expect(getHttpEnv().RATE_LIMIT_CATALOG_IP_MAX).toBe(1200);
+  });
+
+  it('respects a valid value', async () => {
+    setEnv({ RATE_LIMIT_CATALOG_IP_MAX: '25' });
+    const { getHttpEnv } = await import('../src/config/env.js');
+
+    expect(getHttpEnv().RATE_LIMIT_CATALOG_IP_MAX).toBe(25);
+  });
+
+  for (const value of ['0', 'abc']) {
+    it(`rejects RATE_LIMIT_CATALOG_IP_MAX="${value}"`, async () => {
+      setEnv({ RATE_LIMIT_CATALOG_IP_MAX: value });
+      const { getHttpEnv } = await import('../src/config/env.js');
+
+      expect(thrownMessage(() => getHttpEnv())).toContain('RATE_LIMIT_CATALOG_IP_MAX');
     });
   }
 });

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { validateProductInput } from '../../lib/product-input';
-import { buildProductSearchText, normalizeSearchText } from '../../lib/search-text';
+import { validateProductInput, validateProductPatch } from '../../lib/product-input';
+import { buildProductSearchText, toSearchTerm } from '../../lib/search-text';
 import { EmailAlreadyExistsError } from '../errors';
 import type {
   ProductCategory,
@@ -33,8 +33,14 @@ export interface MemoryStore {
   users: Map<string, UserRecord>;
   sessions: Map<string, SessionRecord>;
   /** Optional so stores built by hand as { users, sessions } keep working. */
-  products?: Map<string, ProductRecord>;
+  products?: Map<string, MemoryProductRow>;
 }
+
+/**
+ * Stored product: the record plus searchText, like the Postgres row. searchText is computed on
+ * every write (createIfMissing, update, preload) and searched as stored; it is never returned.
+ */
+export type MemoryProductRow = ProductRecord & { searchText: string };
 
 export interface MemoryRepositoriesOptions {
   /**
@@ -45,6 +51,12 @@ export interface MemoryRepositoriesOptions {
 }
 
 const copy = <T extends object>(v: T): T => ({ ...v });
+
+/** Public copy of a stored product, without searchText. */
+function toRecord(row: MemoryProductRow): ProductRecord {
+  const { searchText: _searchText, ...record } = row;
+  return record;
+}
 
 export function createMemoryUserRepository(store: MemoryStore): UserRepository {
   return {
@@ -115,8 +127,8 @@ export function createMemorySessionRepository(store: MemoryStore): SessionReposi
   };
 }
 
-function compareProducts(sort: ProductSort): (a: ProductRecord, b: ProductRecord) => number {
-  const byId = (a: ProductRecord, b: ProductRecord) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+function compareProducts(sort: ProductSort): (a: MemoryProductRow, b: MemoryProductRow) => number {
+  const byId = (a: MemoryProductRow, b: MemoryProductRow) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   switch (sort) {
     case 'price_asc':
       return (a, b) => a.priceCents - b.priceCents || byId(a, b);
@@ -129,14 +141,11 @@ function compareProducts(sort: ProductSort): (a: ProductRecord, b: ProductRecord
   }
 }
 
-function matchesFilters(p: ProductRecord, f: ProductListFilters): boolean {
+/** term: result of toSearchTerm (never empty here), or undefined without search. */
+function matchesFilters(p: MemoryProductRow, f: ProductListFilters, term: string | undefined): boolean {
   if (!p.isActive) return false;
-  if (f.q !== undefined) {
-    // Plain substring search over the same normalized text as Product.searchText in Postgres
-    // (case- and accent-insensitive): no regex built from input. Computed from the record so that
-    // stores built by hand stay consistent.
-    if (!buildProductSearchText(p.name, p.description).includes(normalizeSearchText(f.q))) return false;
-  }
+  // Plain substring search over the stored searchText, as Postgres does: no regex built from input.
+  if (term !== undefined && !p.searchText.includes(term)) return false;
   if (f.category !== undefined && p.category !== f.category) return false;
   if (f.minPriceCents !== undefined && p.priceCents < f.minPriceCents) return false;
   if (f.maxPriceCents !== undefined && p.priceCents > f.maxPriceCents) return false;
@@ -146,18 +155,22 @@ function matchesFilters(p: ProductRecord, f: ProductListFilters): boolean {
 
 /** Same rules as the Prisma repository (unique slug, validation on write, only active products listed). */
 export function createMemoryProductRepository(store: MemoryStore): ProductRepository {
-  const products: Map<string, ProductRecord> = (store.products ??= new Map<string, ProductRecord>());
+  const products: Map<string, MemoryProductRow> = (store.products ??= new Map<string, MemoryProductRow>());
   return {
     async listActive(filters) {
-      const matches = [...products.values()].filter((p) => matchesFilters(p, filters));
+      const term = filters.q === undefined ? undefined : toSearchTerm(filters.q);
+      // A q made only of removed characters (e.g. "%") searches for nothing: no results.
+      if (term === '') return { items: [], total: 0 };
+      const matches = [...products.values()].filter((p) => matchesFilters(p, filters, term));
       matches.sort(compareProducts(filters.sort));
-      const items = matches.slice(filters.skip, filters.skip + filters.take).map(copy);
+      const items = matches.slice(filters.skip, filters.skip + filters.take).map(toRecord);
       return { items, total: matches.length };
     },
     async findActiveByIdOrSlug(idOrSlug) {
-      for (const p of products.values()) {
-        if (p.isActive && (p.id === idOrSlug || p.slug === idOrSlug)) return copy(p);
-      }
+      // The id wins over a slug, as in the Prisma repository.
+      const byId = products.get(idOrSlug);
+      if (byId?.isActive) return toRecord(byId);
+      for (const p of products.values()) if (p.isActive && p.slug === idOrSlug) return toRecord(p);
       return null;
     },
     async countActiveByCategory() {
@@ -169,14 +182,27 @@ export function createMemoryProductRepository(store: MemoryStore): ProductReposi
     },
     async createIfMissing(data) {
       const valid = validateProductInput(data);
-      for (const p of products.values()) if (p.slug === valid.slug) return copy(p);
+      for (const p of products.values()) if (p.slug === valid.slug) return toRecord(p);
       // Strictly increasing createdAt so "newest" follows insertion order, as with the seed in Postgres.
       let last = 0;
       for (const p of products.values()) last = Math.max(last, p.createdAt.getTime());
       const createdAt = new Date(Math.max(Date.now(), last + 1));
-      const product: ProductRecord = { id: randomUUID(), ...valid, createdAt, updatedAt: createdAt };
+      const searchText = buildProductSearchText(valid.name, valid.description);
+      const product: MemoryProductRow = { id: randomUUID(), ...valid, searchText, createdAt, updatedAt: createdAt };
       products.set(product.id, product);
-      return copy(product);
+      return toRecord(product);
+    },
+    async update(id, patch) {
+      const valid = validateProductPatch(patch);
+      const current = products.get(id);
+      if (!current) return null;
+      if (Object.keys(valid).length === 0) return toRecord(current);
+      const next: MemoryProductRow = { ...current, ...valid, updatedAt: new Date() };
+      if (valid.name !== undefined || valid.description !== undefined) {
+        next.searchText = buildProductSearchText(next.name, next.description);
+      }
+      products.set(id, next);
+      return toRecord(next);
     },
   };
 }
@@ -196,7 +222,7 @@ export function createMemoryRepositories(options: MemoryRepositoriesOptions = {}
 }
 
 function preloadProducts(store: MemoryStore, inputs: readonly ProductInput[]): void {
-  const products: Map<string, ProductRecord> = (store.products ??= new Map<string, ProductRecord>());
+  const products: Map<string, MemoryProductRow> = (store.products ??= new Map<string, MemoryProductRow>());
   const base = Date.now() - inputs.length;
   inputs.forEach((input, index) => {
     const valid = validateProductInput(input);
@@ -205,6 +231,7 @@ function preloadProducts(store: MemoryStore, inputs: readonly ProductInput[]): v
     }
     const id = randomUUID();
     const createdAt = new Date(base + index);
-    products.set(id, { id, ...valid, createdAt, updatedAt: createdAt });
+    const searchText = buildProductSearchText(valid.name, valid.description);
+    products.set(id, { id, ...valid, searchText, createdAt, updatedAt: createdAt });
   });
 }

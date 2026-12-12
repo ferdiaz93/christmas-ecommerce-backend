@@ -11,3 +11,16 @@ export function normalizeSearchText(value: string): string {
 export function buildProductSearchText(name: string, description: string): string {
   return normalizeSearchText(`${name} ${description}`);
 }
+
+/** LIKE wildcards and the escape character. Replaced by a space in search terms, never matched literally. */
+const LIKE_SPECIAL_CHARS = /[%_\\]/g;
+
+/**
+ * The search term actually used against searchText: q normalized like searchText, with %, _ and \
+ * replaced by a space (so no LIKE wildcard can reach the query, whatever the ORM escapes, and
+ * "papa_noel" searches "papa noel"), whitespace runs collapsed to one space and trimmed.
+ * An empty result means "nothing to search": callers must return no products, not the full list.
+ */
+export function toSearchTerm(q: string): string {
+  return normalizeSearchText(q).replace(LIKE_SPECIAL_CHARS, ' ').replace(/\s+/g, ' ').trim();
+}

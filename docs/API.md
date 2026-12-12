@@ -82,6 +82,10 @@ El front en desarrollo corre en `http://localhost:5173` (origen por defecto que 
 
 ## 2. Formato común
 
+### Moneda y montos
+
+La tienda vende en **pesos argentinos (ARS)**. Todos los montos (precios, filtros `minPrice`/`maxPrice`) van en **centavos enteros**: `18999900` = $189.999,00. Nunca se usan decimales.
+
 ### Errores
 
 Todo error responde con JSON y un mensaje en español que se puede mostrar directo al usuario:
@@ -107,13 +111,14 @@ Nunca incluye stack traces ni detalles internos.
 | 413 | Body de más de 100 kb | `El cuerpo de la solicitud es demasiado grande` |
 | 415 | Codificación/charset del body no soportado | `Tipo de contenido no soportado` |
 | 429 | Demasiados intentos (limitador de auth) | `Demasiados intentos, esperá unos minutos y volvé a intentar` |
+| 429 | Demasiadas solicitudes al catálogo (`GET /products...`) | `Demasiadas solicitudes, esperá un momento y volvé a intentar` |
 | 500 | Error inesperado | `Error interno del servidor` |
 
 Notas:
 
 - La protección CSRF compara el header `Origin` de los `POST/PUT/PATCH/DELETE` con los orígenes permitidos (`CORS_ORIGIN`). Una página servida desde otro dominio (por ejemplo un preview de Vercel/Netlify que no esté en la lista) recibe 403 `Acceso denegado`.
 - Un `Content-Type` distinto de JSON **no** produce 415: el body simplemente llega vacío y la validación responde 400.
-- Existe además un mensaje genérico de 429 (`Demasiadas solicitudes, intentá más tarde`) en el manejador de errores, pero hoy los 429 que se emiten son los de auth con el mensaje de la tabla.
+- Existe además un mensaje genérico de 429 (`Demasiadas solicitudes, intentá más tarde`) en el manejador de errores, pero hoy los 429 que se emiten son los de auth y el del catálogo, con los mensajes de la tabla.
 
 ### Objeto `User`
 
@@ -145,7 +150,7 @@ Nunca se devuelve el hash de la contraseña.
   "slug": "luces-led-calidas-10m",
   "name": "Guirnalda de luces LED cálidas 10 m",
   "description": "Cien luces LED de luz cálida con 8 modos de destello. Apta para interior y exterior.",
-  "priceCents": 1999,
+  "priceCents": 2299900,
   "stock": 40,
   "imageUrl": "https://placehold.co/600x600/a16207/ffffff/png?text=Guirnalda%20de%20luces%20LED%20c%C3%A1lidas%2010%20m",
   "category": "LIGHTS",
@@ -156,10 +161,10 @@ Nunca se devuelve el hash de la contraseña.
 | Campo | Tipo | Notas |
 |---|---|---|
 | `id` | string | Identificador (cuid) |
-| `slug` | string | Minúsculas, números y guiones (`luces-led-calidas-10m`). Único: usalo en la URL de la página del producto |
+| `slug` | string | Minúsculas, números y guiones (`luces-led-calidas-10m`). Único y fijo (no cambia después de crear el producto): usalo en la URL de la página del producto |
 | `name` | string | Nombre para mostrar |
 | `description` | string | Texto plano (mostralo como texto, no como HTML) |
-| `priceCents` | number | Precio en **centavos** (entero). `1999` = 19,99. Para mostrarlo: `(priceCents / 100).toLocaleString('es-AR', { minimumFractionDigits: 2 })` |
+| `priceCents` | number | Precio en **centavos de peso argentino (ARS)** (entero). `2299900` = $22.999,00. Para mostrarlo: `new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' }).format(priceCents / 100)` |
 | `stock` | number | Unidades disponibles (entero >= 0). `0` = agotado: mostralo, pero deshabilitá "Agregar al carrito" |
 | `imageUrl` | string | URL absoluta `https` de la imagen (hoy placeholders; luego, imágenes subidas desde el panel) |
 | `category` | `"TREES"` \| `"ORNAMENTS"` \| `"LIGHTS"` \| `"DECORATIONS"` \| `"GIFTS"` \| `"APPAREL"` | Valor para filtrar |
@@ -320,7 +325,7 @@ Listado paginado del catálogo con búsqueda y filtros. Solo devuelve productos 
 
 | Parámetro | Tipo | Reglas | Default |
 |---|---|---|---|
-| `q` | string | Búsqueda de texto en nombre y descripción. Ignora mayúsculas/minúsculas y tildes: `arbol`, `ÁRBOL` y `árbol` encuentran "Árbol", y `navideno` encuentra "navideño" (la ñ se trata como n). Se recortan los espacios; máximo 100 caracteres; sin caracteres de control. `%` y `_` se buscan literalmente | sin búsqueda |
+| `q` | string | Búsqueda de texto en nombre y descripción. Ignora mayúsculas/minúsculas y tildes: `arbol`, `ÁRBOL` y `árbol` encuentran "Árbol", y `navideno` encuentra "navideño" (la ñ se trata como n). Se recortan los espacios; máximo 100 caracteres; sin caracteres de control. Los caracteres `%`, `_` y `\` no se buscan literalmente: se reemplazan por un espacio y después se colapsan los espacios (`papa_noel` busca `papa noel`, `100%` busca `100`). Si después de eso no queda nada (por ejemplo `q=%` o `q=_`), la respuesta es `200` sin resultados (`items: []`, `total: 0`), no el catálogo completo | sin búsqueda |
 | `category` | string | Uno de `TREES`, `ORNAMENTS`, `LIGHTS`, `DECORATIONS`, `GIFTS`, `APPAREL` (exacto, en mayúsculas) | todas |
 | `minPrice` | entero | Precio mínimo en **centavos**, inclusive. Solo dígitos, 0 a 100000000 | sin mínimo |
 | `maxPrice` | entero | Precio máximo en **centavos**, inclusive. Solo dígitos, 0 a 100000000. Debe ser >= `minPrice` | sin máximo |
@@ -341,7 +346,7 @@ Los filtros se combinan (AND). Cada parámetro puede aparecer **una sola vez**.
       "slug": "luces-led-calidas-10m",
       "name": "Guirnalda de luces LED cálidas 10 m",
       "description": "Cien luces LED de luz cálida con 8 modos de destello. Apta para interior y exterior.",
-      "priceCents": 1999,
+      "priceCents": 2299900,
       "stock": 40,
       "imageUrl": "https://placehold.co/600x600/a16207/ffffff/png?text=Guirnalda%20de%20luces%20LED%20c%C3%A1lidas%2010%20m",
       "category": "LIGHTS",
@@ -352,7 +357,7 @@ Los filtros se combinan (AND). Cada parámetro puede aparecer **una sola vez**.
       "slug": "cortina-luces-led-colores",
       "name": "Cortina de luces LED de colores",
       "description": "Cortina de 3 x 2 m con luces multicolor para ventanas y paredes. Control remoto incluido.",
-      "priceCents": 3499,
+      "priceCents": 3999900,
       "stock": 12,
       "imageUrl": "https://placehold.co/600x600/a16207/ffffff/png?text=Cortina%20de%20luces%20LED%20de%20colores",
       "category": "LIGHTS",
@@ -375,7 +380,7 @@ Los filtros se combinan (AND). Cada parámetro puede aparecer **una sola vez**.
 
 Sin resultados (o una `page` mayor que `totalPages`) responde `200` con `"items": []`, no 404.
 
-- Errores (todos `400`; se devuelve solo el primero):
+- Errores (`400`, se devuelve solo el primero; además `429` por el límite del catálogo, ver sección 4):
 
 | Mensaje | Cuándo |
 |---|---|
@@ -392,7 +397,7 @@ Sin resultados (o una `page` mayor que `totalPages`) responde `200` con `"items"
 | `El límite debe ser un número entero entre 1 y 50` | `limit` fuera de rango o no entero |
 
 - Cookie: no la usa.
-- Notas: los precios de los filtros van en centavos (si el usuario escribe "20", mandá `2000`). Este endpoint no tiene límite de intentos.
+- Notas: los precios de los filtros van en centavos (si el usuario escribe "$20.000", mandá `2000000`; por ejemplo `?minPrice=2000000&maxPrice=5000000` trae productos de $20.000 a $50.000). Tiene el límite del catálogo (1200 respuestas fallidas por minuto por IP; las navegaciones normales no cuentan, ver sección 4).
 
 ### GET /api/products/categories
 
@@ -414,7 +419,7 @@ Lista todas las categorías con su etiqueta en español y cuántos productos act
 }
 ```
 
-- Errores: solo los generales (500).
+- Errores: los generales (500) y `429 Demasiadas solicitudes, esperá un momento y volvé a intentar` (límite del catálogo, sección 4).
 - Nota: `count` cuenta productos activos, incluidos los agotados.
 
 ### GET /api/products/:idOrSlug
@@ -426,7 +431,7 @@ Detalle de un producto, buscado por `id` o por `slug`. Es la página del product
 
 | Param | Reglas |
 |---|---|
-| `idOrSlug` | El `id` o el `slug` exactos del producto. Solo minúsculas, números y guiones, 1 a 100 caracteres. Cualquier otro valor responde 404 sin consultar |
+| `idOrSlug` | El `id` o el `slug` exactos del producto. Solo minúsculas, números y guiones, 1 a 100 caracteres. Cualquier otro valor responde 404 sin consultar. Se busca primero por `id` y después por `slug` (ningún slug puede tener forma de id) |
 
 - Respuesta `200` (`GET /api/products/arbol-abeto-premium-210`, con el seed):
 
@@ -437,7 +442,7 @@ Detalle de un producto, buscado por `id` o por `slug`. Es la página del product
     "slug": "arbol-abeto-premium-210",
     "name": "Árbol Abeto Premium 2,10 m",
     "description": "Abeto artificial de ramas densas con aspecto natural. Armado rápido en tres secciones.",
-    "priceCents": 24999,
+    "priceCents": 32999900,
     "stock": 0,
     "imageUrl": "https://placehold.co/600x600/166534/ffffff/png?text=%C3%81rbol%20Abeto%20Premium%202%2C10%20m",
     "category": "TREES",
@@ -452,6 +457,7 @@ Detalle de un producto, buscado por `id` o por `slug`. Es la página del product
 |---|---|---|
 | 404 | `Producto no encontrado` | No existe, está dado de baja o el parámetro tiene un formato inválido (mayúsculas, espacios, `/`, más de 100 caracteres...) |
 | 400 | `Solicitud inválida` | La URL tiene una codificación `%` mal formada (por ejemplo `%E0%A4%A`) |
+| 429 | `Demasiadas solicitudes, esperá un momento y volvé a intentar` | Límite del catálogo por IP (sección 4) |
 
 - Cookie: no la usa.
 - Nota: para URLs lindas usá el `slug` (`/productos/arbol-abeto-premium-210`) y pedí el detalle con ese mismo valor.
@@ -468,13 +474,15 @@ Los contadores viven en memoria de cada proceso del backend (se reinician al rei
 | Logins fallidos por IP + email | `POST /auth/login` | Respuestas >= 400 para la misma IP y el mismo email | 5 | 15 min |
 | Logins fallidos por email | `POST /auth/login` | Respuestas >= 400 para ese email desde cualquier IP (solo si el body trae un email string) | 30 | 15 min |
 | Registros exitosos por IP | `POST /auth/register` | Registros con respuesta < 400, por IP (los 400/409 no cuentan) | 20 | 60 min |
+| Catálogo por IP | `GET /products`, `GET /products/categories`, `GET /products/:idOrSlug` (un solo contador compartido) | Solo respuestas fallidas (>= 400, por ejemplo 404 o 400), por IP; las respuestas < 400 no cuentan | 1200 (`RATE_LIMIT_CATALOG_IP_MAX`) | 1 min |
 
 Detalles:
 
 - Un login correcto no consume el contador de fallos, y los fallos no consumen el de éxitos.
-- Todos devuelven `429` con `{ "error": "Demasiados intentos, esperá unos minutos y volvé a intentar" }`.
+- Los de auth devuelven `429` con `{ "error": "Demasiados intentos, esperá unos minutos y volvé a intentar" }`.
+- El del catálogo devuelve `429` con `{ "error": "Demasiadas solicitudes, esperá un momento y volvé a intentar" }`. Solo cuentan las respuestas fallidas (>= 400), así que una navegación normal no lo consume, aunque muchos visitantes compartan IP. Al agotarse, todas las solicitudes al catálogo desde esa IP (también las válidas) reciben 429 hasta que termina el minuto. Solo frena escáneres.
 - Las respuestas 429 llevan los headers estándar `RateLimit` y `RateLimit-Policy` (draft-8) con el tiempo restante, por si querés mostrar una cuenta regresiva.
-- `/auth/logout`, `/auth/me`, `/health` y los endpoints de `/products` no tienen limitador.
+- `/auth/logout`, `/auth/me` y `/health` no tienen limitador.
 
 **Qué mostrar ante un 429:** el mensaje del backend tal cual, deshabilitar el botón de enviar y no reintentar automáticamente. Por ejemplo: "Demasiados intentos, esperá unos minutos y volvé a intentar".
 
@@ -629,8 +637,10 @@ export async function getProduct(idOrSlug: string): Promise<Product | null> {
   }
 }
 
+const ars = new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' });
+
 export function formatPrice(priceCents: number): string {
-  return (priceCents / 100).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return ars.format(priceCents / 100); // 2299900 -> "$ 22.999,00"
 }
 ```
 
@@ -638,7 +648,7 @@ Uso:
 
 ```ts
 // Luces con stock, de $10,00 a $40,00, más baratas primero.
-const page = await listProducts({ category: 'LIGHTS', inStock: true, minPrice: 1000, maxPrice: 4000, sort: 'price_asc' });
+const page = await listProducts({ category: 'LIGHTS', inStock: true, minPrice: 2000000, maxPrice: 5000000, sort: 'price_asc' });
 console.log(page.total, page.items.map((p) => `${p.name}: ${formatPrice(p.priceCents)}`));
 
 // Búsqueda desde el buscador (los errores de validación se pueden mostrar tal cual).
