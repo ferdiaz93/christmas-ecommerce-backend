@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
+import { HttpError } from '../lib/http-error';
 
 interface HttpLikeError {
   status?: unknown;
@@ -43,6 +44,12 @@ export function errorHandler(err: unknown, req: Request, res: Response, next: Ne
   }
   if (e.type === 'entity.too.large') {
     res.status(413).json({ error: 'El cuerpo de la solicitud es demasiado grande' });
+    return;
+  }
+
+  // Our own errors carry a message written to be shown to the user.
+  if (err instanceof HttpError && clientStatus(err) !== undefined) {
+    res.status(err.status).json({ error: err.publicMessage });
     return;
   }
 
