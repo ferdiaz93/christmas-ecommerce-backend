@@ -127,6 +127,57 @@ export interface ProductRepository {
   update(id: string, patch: ProductPatch): Promise<ProductRecord | null>;
 }
 
+export interface CartItemRecord {
+  id: string;
+  cartId: string;
+  productId: string;
+  quantity: number;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface CartRecord {
+  id: string;
+  userId: string;
+  /** Set once per purchase. Null until the customer applies a coupon. */
+  couponId: string | null;
+  items: CartItemRecord[];
+}
+
+export interface CouponRecord {
+  id: string;
+  code: string;
+  percentOff: number;
+  isActive: boolean;
+}
+
+export interface CouponRepository {
+  findActiveByCode(code: string): Promise<CouponRecord | null>;
+  findActiveById(id: string): Promise<CouponRecord | null>;
+  /** Creates the coupon when that code is missing. An existing code is returned untouched. */
+  createIfMissing(data: { code: string; percentOff: number }): Promise<CouponRecord>;
+}
+
+export interface CartRepository {
+  /** The user's cart and its items (oldest first), or null when they have never added anything. */
+  findByUserId(userId: string): Promise<CartRecord | null>;
+  /** Creates the cart when the user does not have one. One cart per user. */
+  getOrCreate(userId: string): Promise<{ id: string; userId: string }>;
+  /** Item only if it belongs to this user's cart. */
+  findItemForUser(userId: string, itemId: string): Promise<CartItemRecord | null>;
+  findItemByProduct(cartId: string, productId: string): Promise<CartItemRecord | null>;
+  insertItem(data: { cartId: string; productId: string; quantity: number }): Promise<CartItemRecord>;
+  updateItemQuantity(itemId: string, quantity: number): Promise<CartItemRecord>;
+  /** Idempotent: no error if the item does not exist. */
+  deleteItem(itemId: string): Promise<void>;
+  /**
+   * Attaches the coupon only when the cart has none. Returns false if this purchase already
+   * has a coupon, so a second apply cannot stack.
+   */
+  setCouponOnce(cartId: string, couponId: string): Promise<boolean>;
+  clearCoupon(cartId: string): Promise<void>;
+}
+
 export interface Repositories {
   users: UserRepository;
   sessions: SessionRepository;
@@ -136,4 +187,10 @@ export interface Repositories {
    * createApp() uses an empty in-memory catalog.
    */
   products?: ProductRepository;
+  /**
+   * Optional for the same reason as products. createApp() uses an empty in-memory cart when missing.
+   */
+  carts?: CartRepository;
+  /** Optional for the same reason as carts. createApp() uses an empty in-memory list when missing. */
+  coupons?: CouponRepository;
 }

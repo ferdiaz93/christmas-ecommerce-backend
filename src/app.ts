@@ -4,15 +4,23 @@ import express, { type Express } from 'express';
 import helmet from 'helmet';
 import { getHttpEnv, type HttpEnv } from './config/env';
 import { createAuthController } from './controllers/auth.controller';
+import { createCartController } from './controllers/cart.controller';
 import { createProductController } from './controllers/product.controller';
 import { createRequireAuth } from './middlewares/auth';
 import { originCheck } from './middlewares/csrf';
 import { errorHandler } from './middlewares/error-handler';
 import type { AppRateLimits, RateLimitRule } from './middlewares/rate-limit';
 import { notFound } from './middlewares/not-found';
-import { createMemoryProductRepository, createPrismaRepositories, type Repositories } from './repositories';
+import {
+  createMemoryCartRepository,
+  createMemoryCouponRepository,
+  createMemoryProductRepository,
+  createPrismaRepositories,
+  type Repositories,
+} from './repositories';
 import { createRouter } from './routes';
 import { createAuthService } from './services/auth.service';
+import { createCartService } from './services/cart.service';
 import { createProductService } from './services/product.service';
 
 export interface AppDependencies {
@@ -90,6 +98,15 @@ export function createApp(deps: AppDependencies = {}): Express {
   const productRepository =
     repositories.products ?? createMemoryProductRepository({ users: new Map(), sessions: new Map() });
   const productController = createProductController(createProductService(productRepository));
+  const cartRepository =
+    repositories.carts ??
+    createMemoryCartRepository({ users: new Map(), sessions: new Map() });
+  const couponRepository =
+    repositories.coupons ??
+    createMemoryCouponRepository({ users: new Map(), sessions: new Map() });
+  const cartController = createCartController(
+    createCartService(cartRepository, productRepository, couponRepository),
+  );
 
   const app = express();
 
@@ -107,6 +124,7 @@ export function createApp(deps: AppDependencies = {}): Express {
       requireAuth,
       rateLimits: resolveRateLimits(env, deps),
       productController,
+      cartController,
     }),
   );
 

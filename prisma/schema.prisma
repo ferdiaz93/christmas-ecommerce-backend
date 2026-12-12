@@ -24,6 +24,7 @@ model User {
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
   sessions     Session[]
+  cart         Cart?
 }
 
 /// Server-side session. Only the SHA-256 hash of the cookie token is stored.
@@ -68,7 +69,49 @@ model Product {
   isActive    Boolean         @default(true)
   createdAt   DateTime        @default(now())
   updatedAt   DateTime        @updatedAt
+  cartItems   CartItem[]
 
   @@index([isActive, category])
   @@index([isActive, createdAt])
+}
+
+/// One cart per customer. Prices are never stored here: the total is computed from Product.priceCents.
+/// couponId is set at most once per purchase. The discount is recomputed from the coupon, not stored.
+model Cart {
+  id        String     @id @default(cuid())
+  userId    String     @unique
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  couponId  String?
+  coupon    Coupon?    @relation(fields: [couponId], references: [id], onDelete: SetNull)
+  items     CartItem[]
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+
+  @@index([couponId])
+}
+
+/// Discount code. percentOff is an integer 1-100. The migration checks that range.
+model Coupon {
+  id         String   @id @default(cuid())
+  /// Stored uppercase, without surrounding spaces.
+  code       String   @unique
+  percentOff Int
+  isActive   Boolean  @default(true)
+  carts      Cart[]
+  createdAt  DateTime @default(now())
+}
+
+/// Quantity of one catalog product in a cart. The migration checks quantity >= 1.
+model CartItem {
+  id        String   @id @default(cuid())
+  cartId    String
+  cart      Cart     @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  productId String
+  product   Product  @relation(fields: [productId], references: [id], onDelete: Restrict)
+  quantity  Int
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([cartId, productId])
+  @@index([productId])
 }

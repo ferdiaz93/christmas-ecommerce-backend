@@ -11,8 +11,10 @@
  * Variables come from the environment (Render) or from .env if it exists (`--env-file-if-exists`).
  */
 import { PrismaClient } from '@prisma/client';
+import { SEED_COUPONS } from '../src/data/seed-coupons';
 import { SEED_PRODUCTS } from '../src/data/seed-products';
 import { InvalidProductError } from '../src/repositories/errors';
+import { createPrismaCouponRepository } from '../src/repositories/prisma/coupon.repository';
 import { createPrismaProductRepository } from '../src/repositories/prisma/product.repository';
 
 class MissingDatabaseUrlError extends Error {
@@ -29,8 +31,11 @@ async function main(): Promise<void> {
   try {
     const products = createPrismaProductRepository(() => prisma);
     for (const product of SEED_PRODUCTS) await products.createIfMissing(product);
+    const coupons = createPrismaCouponRepository(() => prisma);
+    for (const coupon of SEED_COUPONS) await coupons.createIfMissing(coupon);
     const total = await prisma.product.count();
     console.log(`[seed] ${SEED_PRODUCTS.length} seed products ensured; ${total} products in the database`);
+    console.log(`[seed] ${SEED_COUPONS.length} coupons ensured`);
   } finally {
     await prisma.$disconnect();
   }

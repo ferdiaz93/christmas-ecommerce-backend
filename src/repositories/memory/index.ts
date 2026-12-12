@@ -2,7 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { validateProductInput, validateProductPatch } from '../../lib/product-input';
 import { buildProductSearchText, toSearchTerm } from '../../lib/search-text';
 import { EmailAlreadyExistsError } from '../errors';
+import { SEED_COUPONS } from '../../data/seed-coupons';
 import type {
+  CartItemRecord,
+  CartRecord,
+  CartRepository,
+  CouponRecord,
+  CouponRepository,
   ProductCategory,
   ProductInput,
   ProductListFilters,
@@ -34,6 +40,9 @@ export interface MemoryStore {
   sessions: Map<string, SessionRecord>;
   /** Optional so stores built by hand as { users, sessions } keep working. */
   products?: Map<string, MemoryProductRow>;
+  carts?: Map<string, { id: string; userId: string; couponId: string | null }>;
+  cartItems?: Map<string, CartItemRecord>;
+  coupons?: Map<string, CouponRecord>;
 }
 
 /**
@@ -85,6 +94,16 @@ export function createMemoryUserRepository(store: MemoryStore): UserRepository {
     async deleteById(id) {
       store.users.delete(id);
       for (const [sid, s] of store.sessions) if (s.userId === id) store.sessions.delete(sid);
+      const cartIds = new Set<string>();
+      for (const [cid, cart] of store.carts ?? []) {
+        if (cart.userId === id) {
+          cartIds.add(cid);
+          store.carts?.delete(cid);
+        }
+      }
+      for (const [iid, item] of store.cartItems ?? []) {
+        if (cartIds.has(item.cartId)) store.cartItems?.delete(iid);
+      }
     },
   };
 }
@@ -210,14 +229,150 @@ export function createMemoryProductRepository(store: MemoryStore): ProductReposi
 /**
  * Returns isolated in-memory repositories. Preloading is synchronous, so the result is ready to use.
  */
+function itemCopy(item: CartItemRecord): CartItemRecord {
+  return { ...item };
+}
+
+/** Same ownership rules as the Prisma repository: an item is visible only inside its user's cart. */
+export function createMemoryCartRepository(store: MemoryStore): CartRepository {
+  const carts = (store.carts ??= new Map());
+  const cartItems = (store.cartItems ??= new Map());
+
+  function itemsOf(cartId: string): CartItemRecord[] {
+    return [...cartItems.values()]
+      .filter((item) => item.cartId === cartId)
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : 1))
+      .map(itemCopy);
+  }
+
+  return {
+    async findByUserId(userId) {
+      for (const cart of carts.values()) {
+        if (cart.userId !== userId) continue;
+        const record: CartRecord = {
+          id: cart.id,
+          userId: cart.userId,
+          couponId: cart.couponId,
+          items: itemsOf(cart.id),
+        };
+        return record;
+      }
+      return null;
+    },
+
+    async getOrCreate(userId) {
+      if (!store.users.has(userId)) throw new Error('Foreign key violation: user does not exist');
+      for (const cart of carts.values()) if (cart.userId === userId) return { id: cart.id, userId: cart.userId };
+      const cart = { id: randomUUID(), userId, couponId: null as string | null };
+      carts.set(cart.id, cart);
+      return { id: cart.id, userId: cart.userId };
+    },
+
+    async findItemForUser(userId, itemId) {
+      const item = cartItems.get(itemId);
+      if (!item) return null;
+      const cart = carts.get(item.cartId);
+      if (!cart || cart.userId !== userId) return null;
+      return itemCopy(item);
+    },
+
+    async findItemByProduct(cartId, productId) {
+      for (const item of cartItems.values()) {
+        if (item.cartId === cartId && item.productId === productId) return itemCopy(item);
+      }
+      return null;
+    },
+
+    async insertItem({ cartId, productId, quantity }) {
+      if (!carts.has(cartId)) throw new Error('Foreign key violation: cart does not exist');
+      for (const item of cartItems.values()) {
+        if (item.cartId === cartId && item.productId === productId) {
+          throw new Error('Unique constraint violation: cartId_productId');
+        }
+      }
+      const now = new Date();
+      const item: CartItemRecord = {
+        id: randomUUID(),
+        cartId,
+        productId,
+        quantity,
+        createdAt: now,
+        updatedAt: now,
+      };
+      cartItems.set(item.id, item);
+      return itemCopy(item);
+    },
+
+    async updateItemQuantity(itemId, quantity) {
+      const item = cartItems.get(itemId);
+      if (!item) throw new Error('Cart item does not exist');
+      item.quantity = quantity;
+      item.updatedAt = new Date();
+      return itemCopy(item);
+    },
+
+    async deleteItem(itemId) {
+      cartItems.delete(itemId);
+    },
+
+    async setCouponOnce(cartId, couponId) {
+      const cart = carts.get(cartId);
+      if (!cart) throw new Error('Cart does not exist');
+      if (cart.couponId !== null) return false;
+      cart.couponId = couponId;
+      return true;
+    },
+
+    async clearCoupon(cartId) {
+      const cart = carts.get(cartId);
+      if (cart) cart.couponId = null;
+    },
+  };
+}
+
+export function createMemoryCouponRepository(store: MemoryStore): CouponRepository {
+  const coupons = (store.coupons ??= new Map());
+  return {
+    async findActiveByCode(code) {
+      for (const coupon of coupons.values()) {
+        if (coupon.isActive && coupon.code === code) return { ...coupon };
+      }
+      return null;
+    },
+    async findActiveById(id) {
+      const coupon = coupons.get(id);
+      return coupon && coupon.isActive ? { ...coupon } : null;
+    },
+    async createIfMissing({ code, percentOff }) {
+      for (const coupon of coupons.values()) if (coupon.code === code) return { ...coupon };
+      const coupon: CouponRecord = { id: randomUUID(), code, percentOff, isActive: true };
+      coupons.set(coupon.id, coupon);
+      return { ...coupon };
+    },
+  };
+}
+
 export function createMemoryRepositories(options: MemoryRepositoriesOptions = {}): Required<Repositories> {
-  const store: MemoryStore = { users: new Map(), sessions: new Map(), products: new Map() };
+  const store: MemoryStore = {
+    users: new Map(),
+    sessions: new Map(),
+    products: new Map(),
+    carts: new Map(),
+    cartItems: new Map(),
+    coupons: new Map(),
+  };
+  const coupons = createMemoryCouponRepository(store);
   const repositories = {
     users: createMemoryUserRepository(store),
     sessions: createMemorySessionRepository(store),
     products: createMemoryProductRepository(store),
+    carts: createMemoryCartRepository(store),
+    coupons,
   };
   preloadProducts(store, options.products ?? []);
+  for (const coupon of SEED_COUPONS) {
+    void coupons.createIfMissing(coupon);
+  }
   return repositories;
 }
 

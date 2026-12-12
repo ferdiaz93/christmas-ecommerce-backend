@@ -1,4 +1,6 @@
 import { getPrisma } from '../lib/prisma';
+import { createPrismaCartRepository } from './prisma/cart.repository';
+import { createPrismaCouponRepository } from './prisma/coupon.repository';
 import { createPrismaProductRepository } from './prisma/product.repository';
 import { createPrismaSessionRepository } from './prisma/session.repository';
 import { createPrismaUserRepository } from './prisma/user.repository';
@@ -6,7 +8,12 @@ import type { Repositories } from './types';
 
 export type * from './types';
 export { EmailAlreadyExistsError, InvalidProductError, ProductSlugTakenError } from './errors';
-export { createMemoryProductRepository, createMemoryRepositories } from './memory';
+export {
+  createMemoryCartRepository,
+  createMemoryCouponRepository,
+  createMemoryProductRepository,
+  createMemoryRepositories,
+} from './memory';
 
 /**
  * Production repositories. The PrismaClient (and DATABASE_URL) is only resolved on the
@@ -17,5 +24,7 @@ export function createPrismaRepositories(): Required<Repositories> {
     users: createPrismaUserRepository(getPrisma),
     sessions: createPrismaSessionRepository(getPrisma),
     products: createPrismaProductRepository(getPrisma),
+    carts: createPrismaCartRepository(getPrisma),
+    coupons: createPrismaCouponRepository(getPrisma),
   };
 }
