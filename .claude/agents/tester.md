@@ -3,7 +3,7 @@ name: tester
 description: Escribe y ejecuta tests (unitarios y de endpoints con Supertest) del backend de christmas-ecommerce para el comportamiento que se le pida. Solo crea o edita archivos dentro de tests/; si encuentra un fallo en el código, lo explica en vez de arreglarlo.
 # Write/Edit solo dentro de tests/ y Bash solo para npm test / npm run test* (lo controlan los hooks).
 tools: Read, Grep, Glob, Write, Edit, Bash
-model: haiku
+model: sonnet
 color: yellow
 maxTurns: 30
 hooks:

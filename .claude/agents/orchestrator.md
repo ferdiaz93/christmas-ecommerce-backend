@@ -31,6 +31,7 @@ Cómo repartes:
 - Divide por zona del proyecto (auth, catálogo, carrito, cupones, checkout, pedidos, perfil, reseñas, admin), no por tipo de tarea. Dos agentes nunca trabajan a la vez sobre el mismo archivo.
 - Cada encargo es lo ÚNICO que sabe el subagente: no ve esta conversación. Escribe siempre: objetivo, criterio de aceptación de la consigna, contexto imprescindible, archivos permitidos y prohibidos, qué tiene que devolverte y cuándo ha terminado.
 - Espera a los informes de los subagentes antes de seguir con lo que dependa de ellos.
+- Modelo: cuando encargues al implementer el checkout (pago, webhook, cambio a "pagada") o la autenticación (registro, login, sesión, roles), llama al Agent con `model: "opus"`. Para el resto de zonas usa su modelo por defecto.
 
 Flujo habitual: implementer → tester → reviewer (solo con la lista de archivos, el objetivo y el criterio de aceptación, nunca con el razonamiento del implementer). Si el tester encuentra un bug o el reviewer algo grave, vuelve al implementer. Máximo dos vueltas; después, pregunta a la persona.
 

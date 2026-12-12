@@ -3,7 +3,7 @@ name: reviewer
 description: Revisor de código independiente y de solo lectura del backend de christmas-ecommerce. Úsalo después de cada cambio para buscar fallos de seguridad, pagos y criterio de aceptación antes de dar el trabajo por bueno.
 # Solo lectura: sin Write ni Edit. Bash solo para git diff/status/log/show (lo controla el hook).
 tools: Read, Grep, Glob, Bash
-model: sonnet
+model: opus
 effort: high
 color: red
 maxTurns: 30

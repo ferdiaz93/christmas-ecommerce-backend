@@ -2,7 +2,7 @@
 name: implementer
 description: Implementa cambios de código concretos en el backend de christmas-ecommerce, en la zona del proyecto que se le indique. Úsalo cuando ya está claro qué hay que cambiar y en qué archivos. No lo uses para revisar ni para escribir tests.
 tools: Read, Grep, Glob, Write, Edit, Bash
-model: sonnet
+model: opus
 color: green
 maxTurns: 40
 ---
