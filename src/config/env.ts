@@ -25,6 +25,14 @@ const baseSchema = z.object({
   RATE_LIMIT_REGISTER_IP_MAX: limitMax(20),
   RATE_LIMIT_REGISTER_IP_WINDOW_MINUTES: limitWindow(60),
   RATE_LIMIT_CATALOG_IP_MAX: limitMax(1200),
+  RATE_LIMIT_REVIEW_WRITE_MAX: limitMax(10),
+  RATE_LIMIT_REVIEW_WRITE_WINDOW_MINUTES: limitWindow(10),
+  RATE_LIMIT_CHECKOUT_MAX: limitMax(10),
+  RATE_LIMIT_CHECKOUT_WINDOW_MINUTES: limitWindow(10),
+  RATE_LIMIT_PAYMENT_REFRESH_MAX: limitMax(20),
+  RATE_LIMIT_PAYMENT_REFRESH_WINDOW_MINUTES: limitWindow(10),
+  RATE_LIMIT_WEBHOOK_IP_MAX: limitMax(100),
+  RATE_LIMIT_WEBHOOK_IP_WINDOW_MINUTES: limitWindow(15),
 });
 
 const DEFAULT_DEV_ORIGIN = 'http://localhost:5173';
@@ -54,6 +62,29 @@ export interface Env {
   RATE_LIMIT_REGISTER_IP_WINDOW_MINUTES: number;
   /** Failed responses (>= 400) per IP per minute to the public GET /products endpoints. */
   RATE_LIMIT_CATALOG_IP_MAX: number;
+  /** Review publications (POST /products/:idOrSlug/reviews) per user in the window; every response counts. */
+  RATE_LIMIT_REVIEW_WRITE_MAX: number;
+  RATE_LIMIT_REVIEW_WRITE_WINDOW_MINUTES: number;
+  /** POST /checkout per user in the window; every response counts. */
+  RATE_LIMIT_CHECKOUT_MAX: number;
+  RATE_LIMIT_CHECKOUT_WINDOW_MINUTES: number;
+  /** POST /orders/:id/refresh-payment per user in the window; every response counts. */
+  RATE_LIMIT_PAYMENT_REFRESH_MAX: number;
+  RATE_LIMIT_PAYMENT_REFRESH_WINDOW_MINUTES: number;
+  /** Failed responses (>= 400) per IP to POST /payments/webhook in the window. */
+  RATE_LIMIT_WEBHOOK_IP_MAX: number;
+  RATE_LIMIT_WEBHOOK_IP_WINDOW_MINUTES: number;
+  /**
+   * Mercado Pago access token (test seller, "APP_USR-..."). Secret: never log it or return it.
+   * Required in production; without it (dev/test) checkout answers 502 unless a gateway is injected.
+   */
+  MP_ACCESS_TOKEN: string | undefined;
+  /** Secret used to verify the x-signature header of Mercado Pago webhooks. Required in production. */
+  MP_WEBHOOK_SECRET: string | undefined;
+  /** Full https URL of POST /payments/webhook as Mercado Pago reaches it. Required in production. */
+  MP_NOTIFICATION_URL: string | undefined;
+  /** Origin of the frontend, base of the Checkout Pro back_urls. Defaults to the first CORS_ORIGIN. */
+  FRONTEND_URL: string;
 }
 
 const RATE_LIMIT_KEYS = [
@@ -66,7 +97,17 @@ const RATE_LIMIT_KEYS = [
   'RATE_LIMIT_REGISTER_IP_MAX',
   'RATE_LIMIT_REGISTER_IP_WINDOW_MINUTES',
   'RATE_LIMIT_CATALOG_IP_MAX',
+  'RATE_LIMIT_REVIEW_WRITE_MAX',
+  'RATE_LIMIT_REVIEW_WRITE_WINDOW_MINUTES',
+  'RATE_LIMIT_CHECKOUT_MAX',
+  'RATE_LIMIT_CHECKOUT_WINDOW_MINUTES',
+  'RATE_LIMIT_PAYMENT_REFRESH_MAX',
+  'RATE_LIMIT_PAYMENT_REFRESH_WINDOW_MINUTES',
+  'RATE_LIMIT_WEBHOOK_IP_MAX',
+  'RATE_LIMIT_WEBHOOK_IP_WINDOW_MINUTES',
 ] as const;
+
+const PAYMENT_KEYS = ['MP_ACCESS_TOKEN', 'MP_WEBHOOK_SECRET', 'MP_NOTIFICATION_URL', 'FRONTEND_URL'] as const;
 
 type Problem = { path: string; message: string };
 
@@ -276,6 +317,71 @@ function isValidOrigin(o: string): boolean {
   }
 }
 
+/** Unset or blank counts as absent. */
+function optionalRaw(raw: string | undefined): string | undefined {
+  const v = (raw ?? '').trim();
+  return v === '' ? undefined : v;
+}
+
+function requiredInProduction(path: string, nodeEnv: string): { value: undefined; problem?: Problem } {
+  if (nodeEnv === 'production') return { value: undefined, problem: { path, message: 'is required in production' } };
+  return { value: undefined };
+}
+
+/** Secrets: only their shape is checked, and the messages never include the value. */
+function parseSecret(
+  path: string,
+  raw: string | undefined,
+  nodeEnv: string,
+  pattern: RegExp,
+  shape: string,
+): { value: string | undefined; problem?: Problem } {
+  const v = optionalRaw(raw);
+  if (v === undefined) return requiredInProduction(path, nodeEnv);
+  if (!pattern.test(v)) return { value: undefined, problem: { path, message: `invalid format (${shape})` } };
+  return { value: v };
+}
+
+function parseNotificationUrl(raw: string | undefined, nodeEnv: string): { value: string | undefined; problem?: Problem } {
+  const v = optionalRaw(raw);
+  if (v === undefined) return requiredInProduction('MP_NOTIFICATION_URL', nodeEnv);
+  const problem = {
+    path: 'MP_NOTIFICATION_URL',
+    message: 'must be the full https URL of POST /payments/webhook (e.g. https://api.example.com/payments/webhook)',
+  };
+  if (v.length > 500) return { value: undefined, problem };
+  try {
+    const url = new URL(v);
+    const httpsOnly = nodeEnv === 'production';
+    const protocolOk = url.protocol === 'https:' || (!httpsOnly && url.protocol === 'http:');
+    if (!protocolOk || url.username !== '' || url.password !== '' || url.hash !== '') return { value: undefined, problem };
+    return { value: url.toString() };
+  } catch {
+    return { value: undefined, problem };
+  }
+}
+
+/** FRONTEND_URL: an origin (no path). Defaults to the first CORS_ORIGIN entry. https in production. */
+function parseFrontendUrl(raw: string | undefined, nodeEnv: string): { value: string; problem?: Problem } {
+  const v = optionalRaw(raw);
+  if (v === undefined) {
+    const cors = parseCorsOrigins(process.env.CORS_ORIGIN, nodeEnv);
+    const first = cors.value[0];
+    // An invalid or missing CORS_ORIGIN is reported by its own check (getEnv validates both).
+    if (cors.problem || first === undefined) {
+      return { value: '', problem: { path: 'FRONTEND_URL', message: 'is required when CORS_ORIGIN is not valid' } };
+    }
+    return { value: first };
+  }
+  if (!isValidOrigin(v)) {
+    return { value: '', problem: { path: 'FRONTEND_URL', message: 'must be an origin like https://shop.example.com, without a trailing slash' } };
+  }
+  if (nodeEnv === 'production' && !v.startsWith('https://')) {
+    return { value: '', problem: { path: 'FRONTEND_URL', message: 'must use https in production' } };
+  }
+  return { value: v };
+}
+
 /** Parses the given keys of process.env; throws an error listing failing variables (never values). */
 function parseEnv<K extends keyof Env>(keys: readonly K[]): Pick<Env, K> {
   const mask: Record<string, true> = {};
@@ -311,6 +417,23 @@ function parseEnv<K extends keyof Env>(keys: readonly K[]): Pick<Env, K> {
     else data.COOKIE_SECURE = secure.value;
   }
 
+  const nodeEnvForPayments = process.env.NODE_ENV ?? 'development';
+  const paymentParsers: Record<(typeof PAYMENT_KEYS)[number], () => { value: unknown; problem?: Problem }> = {
+    // Test seller token "APP_USR-<digits>-<...>" (also TEST-...): letters, digits, - and _.
+    MP_ACCESS_TOKEN: () =>
+      parseSecret('MP_ACCESS_TOKEN', process.env.MP_ACCESS_TOKEN, nodeEnvForPayments, /^[A-Za-z0-9_-]{10,300}$/, '10-300 letters, digits, - or _'),
+    MP_WEBHOOK_SECRET: () =>
+      parseSecret('MP_WEBHOOK_SECRET', process.env.MP_WEBHOOK_SECRET, nodeEnvForPayments, /^[\x21-\x7e]{8,300}$/, '8-300 printable characters, no spaces'),
+    MP_NOTIFICATION_URL: () => parseNotificationUrl(process.env.MP_NOTIFICATION_URL, nodeEnvForPayments),
+    FRONTEND_URL: () => parseFrontendUrl(process.env.FRONTEND_URL, nodeEnvForPayments),
+  };
+  for (const key of PAYMENT_KEYS) {
+    if (!keys.includes(key as K)) continue;
+    const parsed = paymentParsers[key]();
+    if (parsed.problem) problems.push(parsed.problem);
+    else data[key] = parsed.value;
+  }
+
   if (problems.length > 0) throw new Error(formatProblems(problems));
   return data as Pick<Env, K>;
 }
@@ -332,6 +455,7 @@ export function getEnv(): Env {
     'COOKIE_SECURE',
     'TRUST_PROXY',
     ...RATE_LIMIT_KEYS,
+    ...PAYMENT_KEYS,
   ]);
   return cached;
 }
@@ -356,4 +480,12 @@ export function getHttpEnv(): HttpEnv {
     'TRUST_PROXY',
     ...RATE_LIMIT_KEYS,
   ]);
+}
+
+/** Mercado Pago and back_url settings. Required in production (server.ts fails fast through getEnv). */
+export type PaymentEnv = Pick<Env, (typeof PAYMENT_KEYS)[number]>;
+
+/** Not cached: createApp() reads it on every call, so tests can change process.env between apps. */
+export function getPaymentEnv(): PaymentEnv {
+  return parseEnv(PAYMENT_KEYS);
 }

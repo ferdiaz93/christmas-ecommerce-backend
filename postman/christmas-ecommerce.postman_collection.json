@@ -8,7 +8,9 @@
     { "key": "email", "value": "" },
     { "key": "password", "value": "Navidad2026!" },
     { "key": "productSlug", "value": "" },
-    { "key": "productId", "value": "" }
+    { "key": "productId", "value": "" },
+    { "key": "cartProductSlug", "value": "" },
+    { "key": "cartItemId", "value": "" }
   ],
   "item": [
     {
@@ -351,6 +353,526 @@
             }
           ],
           "request": { "method": "GET", "url": "{{baseUrl}}/products?sort=hack" }
+        }
+      ]
+    },
+    {
+      "name": "Carrito y cupón",
+      "item": [
+        {
+          "name": "Login (cuenta de {{email}})",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Es la cuenta de {{email}}', () => pm.expect(pm.response.json().user.email).to.eql(pm.collectionVariables.get('email')));",
+                  "pm.test('Deja la cookie de sesión', () => pm.expect(pm.cookies.has('sid')).to.be.true);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\"\n}"
+            },
+            "url": "{{baseUrl}}/auth/login"
+          }
+        },
+        {
+          "name": "Elegir un producto con stock (al menos 2 unidades)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "const items = pm.response.json().items;",
+                  "const product = items.find((p) => p.stock >= 2);",
+                  "pm.test('Hay un producto con al menos 2 unidades', () => pm.expect(product).to.be.an('object'));",
+                  "if (product) pm.collectionVariables.set('cartProductSlug', product.slug);"
+                ]
+              }
+            }
+          ],
+          "request": { "method": "GET", "url": "{{baseUrl}}/products?inStock=true&sort=price_asc&limit=50" }
+        },
+        {
+          "name": "Ver carrito",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "const cart = pm.response.json();",
+                  "pm.test('Totales calculados en el servidor', () => {",
+                  "  let subtotal = 0;",
+                  "  cart.items.forEach((i) => { pm.expect(i.lineTotalCents).to.eql(i.product.priceCents * i.quantity); subtotal += i.lineTotalCents; });",
+                  "  pm.expect(cart.subtotalCents).to.eql(subtotal);",
+                  "  pm.expect(cart.totalCents).to.eql(cart.subtotalCents - cart.discountCents);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": { "method": "GET", "url": "{{baseUrl}}/cart" }
+        },
+        {
+          "name": "Agregar producto (el precio enviado se ignora)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "const cart = pm.response.json();",
+                  "pm.test('Totales calculados en el servidor', () => {",
+                  "  let subtotal = 0;",
+                  "  cart.items.forEach((i) => { pm.expect(i.lineTotalCents).to.eql(i.product.priceCents * i.quantity); subtotal += i.lineTotalCents; });",
+                  "  pm.expect(cart.subtotalCents).to.eql(subtotal);",
+                  "  pm.expect(cart.totalCents).to.eql(cart.subtotalCents - cart.discountCents);",
+                  "});",
+                  "const line = cart.items.find((i) => i.product.slug === pm.collectionVariables.get('cartProductSlug'));",
+                  "pm.test('El producto está en el carrito', () => pm.expect(line).to.be.an('object'));",
+                  "pm.test('Usa el precio del catálogo, no el enviado', () => pm.expect(line.product.priceCents).to.not.eql(1));",
+                  "if (line) pm.collectionVariables.set('cartItemId', line.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"productId\": \"{{cartProductSlug}}\",\n  \"quantity\": 1,\n  \"priceCents\": 1\n}"
+            },
+            "url": "{{baseUrl}}/cart/items"
+          }
+        },
+        {
+          "name": "Cambiar cantidad a 2",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "const cart = pm.response.json();",
+                  "pm.test('Totales calculados en el servidor', () => {",
+                  "  let subtotal = 0;",
+                  "  cart.items.forEach((i) => { pm.expect(i.lineTotalCents).to.eql(i.product.priceCents * i.quantity); subtotal += i.lineTotalCents; });",
+                  "  pm.expect(cart.subtotalCents).to.eql(subtotal);",
+                  "  pm.expect(cart.totalCents).to.eql(cart.subtotalCents - cart.discountCents);",
+                  "});",
+                  "pm.test('Cantidad actualizada', () => pm.expect(cart.items.find((i) => i.id === pm.collectionVariables.get('cartItemId')).quantity).to.eql(2));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"quantity\": 2\n}"
+            },
+            "url": "{{baseUrl}}/cart/items/{{cartItemId}}"
+          }
+        },
+        {
+          "name": "Cantidad inválida → 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 400', () => pm.response.to.have.status(400));",
+                  "pm.test('Mensaje de cantidad', () => pm.expect(pm.response.json().error).to.eql('La cantidad debe ser un número entero entre 1 y 1000'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"quantity\": 0\n}"
+            },
+            "url": "{{baseUrl}}/cart/items/{{cartItemId}}"
+          }
+        },
+        {
+          "name": "Cupón inválido → 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 400', () => pm.response.to.have.status(400));",
+                  "pm.test('Se rechaza el cupón', () => pm.expect(pm.response.json().error).to.eql('El cupón no es válido'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"NOEXISTE\"\n}"
+            },
+            "url": "{{baseUrl}}/cart/coupon"
+          }
+        },
+        {
+          "name": "Cupón válido (NAVIDAD10)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "const cart = pm.response.json();",
+                  "pm.test('Totales calculados en el servidor', () => {",
+                  "  let subtotal = 0;",
+                  "  cart.items.forEach((i) => { pm.expect(i.lineTotalCents).to.eql(i.product.priceCents * i.quantity); subtotal += i.lineTotalCents; });",
+                  "  pm.expect(cart.subtotalCents).to.eql(subtotal);",
+                  "  pm.expect(cart.totalCents).to.eql(cart.subtotalCents - cart.discountCents);",
+                  "});",
+                  "pm.test('Aplica el 10 %', () => {",
+                  "  pm.expect(cart.coupon).to.eql({ code: 'NAVIDAD10' });",
+                  "  pm.expect(cart.discountCents).to.eql(Math.floor((cart.subtotalCents * 10) / 100));",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"navidad10\"\n}"
+            },
+            "url": "{{baseUrl}}/cart/coupon"
+          }
+        },
+        {
+          "name": "Segundo cupón → 409",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 409', () => pm.response.to.have.status(409));",
+                  "pm.test('Un solo cupón por compra', () => pm.expect(pm.response.json().error).to.eql('El cupón ya está aplicado en esta compra'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"NAVIDAD10\"\n}"
+            },
+            "url": "{{baseUrl}}/cart/coupon"
+          }
+        },
+        {
+          "name": "Quitar ítem",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "const cart = pm.response.json();",
+                  "pm.test('Totales calculados en el servidor', () => {",
+                  "  let subtotal = 0;",
+                  "  cart.items.forEach((i) => { pm.expect(i.lineTotalCents).to.eql(i.product.priceCents * i.quantity); subtotal += i.lineTotalCents; });",
+                  "  pm.expect(cart.subtotalCents).to.eql(subtotal);",
+                  "  pm.expect(cart.totalCents).to.eql(cart.subtotalCents - cart.discountCents);",
+                  "});",
+                  "pm.test('El ítem ya no está', () => pm.expect(cart.items.map((i) => i.id)).to.not.include(pm.collectionVariables.get('cartItemId')));"
+                ]
+              }
+            }
+          ],
+          "request": { "method": "DELETE", "url": "{{baseUrl}}/cart/items/{{cartItemId}}" }
+        },
+        {
+          "name": "Quitar ítem otra vez → 404",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 404', () => pm.response.to.have.status(404));"
+                ]
+              }
+            }
+          ],
+          "request": { "method": "DELETE", "url": "{{baseUrl}}/cart/items/{{cartItemId}}" }
+        }
+      ]
+    },
+    {
+      "name": "Perfil",
+      "item": [
+        {
+          "name": "Login (vuelve a la cuenta de {{email}})",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Es la cuenta de {{email}}', () => pm.expect(pm.response.json().user.email).to.eql(pm.collectionVariables.get('email')));",
+                  "pm.test('Deja la cookie de sesión', () => pm.expect(pm.cookies.has('sid')).to.be.true);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\"\n}"
+            },
+            "url": "{{baseUrl}}/auth/login"
+          }
+        },
+        {
+          "name": "Ver perfil (con sesión)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('No se cachea', () => pm.expect(pm.response.headers.get('Cache-Control')).to.eql('no-store'));",
+                  "const body = pm.response.json();",
+                  "pm.test('Es el usuario de la sesión, sin hash', () => {",
+                  "  pm.expect(body.user.email).to.eql(pm.collectionVariables.get('email'));",
+                  "  pm.expect(body.user).to.not.have.property('passwordHash');",
+                  "});",
+                  "pm.test('Trae la dirección (o null)', () => pm.expect(body).to.have.property('shippingAddress'));"
+                ]
+              }
+            }
+          ],
+          "request": { "method": "GET", "url": "{{baseUrl}}/profile" }
+        },
+        {
+          "name": "Guardar dirección de envío",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('No se cachea', () => pm.expect(pm.response.headers.get('Cache-Control')).to.eql('no-store'));",
+                  "const address = pm.response.json().shippingAddress;",
+                  "pm.test('Código postal en mayúsculas', () => pm.expect(address.postalCode).to.eql('C1425ABC'));",
+                  "pm.test('Sin id ni userId', () => {",
+                  "  pm.expect(address).to.not.have.property('id');",
+                  "  pm.expect(address).to.not.have.property('userId');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"recipientName\": \"Ana Pérez\",\n  \"phone\": \"+54 11 5555-1234\",\n  \"street\": \"Av. Siempreviva 742\",\n  \"apartment\": \"3B\",\n  \"city\": \"Buenos Aires\",\n  \"province\": \"CABA\",\n  \"postalCode\": \"c1425abc\",\n  \"notes\": \"Tocar timbre\\nsegundo piso\"\n}"
+            },
+            "url": "{{baseUrl}}/profile/address"
+          }
+        },
+        {
+          "name": "Ver perfil con la dirección",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('La dirección quedó guardada', () => pm.expect(pm.response.json().shippingAddress.street).to.eql('Av. Siempreviva 742'));"
+                ]
+              }
+            }
+          ],
+          "request": { "method": "GET", "url": "{{baseUrl}}/profile" }
+        },
+        {
+          "name": "Dirección con < o > → 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 400', () => pm.response.to.have.status(400));",
+                  "pm.test('Mensaje en español', () => pm.expect(pm.response.json().error).to.include('< ni >'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"recipientName\": \"<b>Ana</b>\",\n  \"phone\": \"+54 11 5555-1234\",\n  \"street\": \"Av. Siempreviva 742\",\n  \"city\": \"Buenos Aires\",\n  \"province\": \"CABA\",\n  \"postalCode\": \"C1425ABC\"\n}"
+            },
+            "url": "{{baseUrl}}/profile/address"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Reseñas",
+      "item": [
+        {
+          "name": "Listar reseñas (público)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('Paginado como el catálogo', () => pm.expect(body).to.include.keys('items', 'page', 'limit', 'total', 'totalPages'));",
+                  "pm.test('Sin datos personales del autor', () => body.items.forEach((r) => {",
+                  "  pm.expect(r).to.have.keys('id', 'body', 'author', 'createdAt');",
+                  "  pm.expect(r.author).to.match(/\\*\\*\\*$/);",
+                  "}));"
+                ]
+              }
+            }
+          ],
+          "request": { "method": "GET", "url": "{{baseUrl}}/products/{{productSlug}}/reviews?page=1&limit=12" }
+        },
+        {
+          "name": "Publicar reseña (con sesión)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 201 (409 si ya la publicaste)', () => pm.expect(pm.response.code).to.be.oneOf([201, 409]));",
+                  "if (pm.response.code === 201) {",
+                  "  const review = pm.response.json().review;",
+                  "  pm.test('Formato público, sin userId ni email', () => pm.expect(review).to.have.keys('id', 'body', 'author', 'createdAt'));",
+                  "  pm.test('Texto recortado', () => pm.expect(review.body).to.eql('Llegó rápido y es igual a la foto.\\nMuy recomendable.'));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"body\": \"  Llegó rápido y es igual a la foto.\\nMuy recomendable.  \"\n}"
+            },
+            "url": "{{baseUrl}}/products/{{productSlug}}/reviews"
+          }
+        },
+        {
+          "name": "Reseña duplicada → 409",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 409', () => pm.response.to.have.status(409));",
+                  "pm.test('Mensaje en español', () => pm.expect(pm.response.json().error).to.eql('Ya publicaste una reseña para este producto'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"body\": \"Otra reseña del mismo producto\"\n}"
+            },
+            "url": "{{baseUrl}}/products/{{productSlug}}/reviews"
+          }
+        },
+        {
+          "name": "Reseña con campos extra → 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 400', () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"body\": \"Muy lindo\",\n  \"userId\": \"otro-usuario\"\n}"
+            },
+            "url": "{{baseUrl}}/products/{{productSlug}}/reviews"
+          }
+        },
+        {
+          "name": "Reseña con < o > → 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 400', () => pm.response.to.have.status(400));",
+                  "pm.test('Mensaje en español', () => pm.expect(pm.response.json().error).to.include('< ni >'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"body\": \"<script>alert(1)</script>\"\n}"
+            },
+            "url": "{{baseUrl}}/products/{{productSlug}}/reviews"
+          }
+        },
+        {
+          "name": "Reseñas de producto inexistente → 404",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 404', () => pm.response.to.have.status(404));"
+                ]
+              }
+            }
+          ],
+          "request": { "method": "GET", "url": "{{baseUrl}}/products/no-existe-este-producto/reviews" }
         }
       ]
     }

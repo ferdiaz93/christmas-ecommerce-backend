@@ -144,6 +144,98 @@ describe('cart', () => {
     expect(updated.status).toBe(400);
   });
 
+  describe('malformed bodies are rejected in Spanish', () => {
+    const BODY_MESSAGE = 'El pedido debe enviarse como un objeto JSON con campos válidos';
+    const ENGLISH = /Invalid input|expected|received/i;
+
+    async function withItem(email: string) {
+      const { app } = setup();
+      const agent = await register(app, email);
+      const added = await agent.post('/cart/items').send({ productId: PINE_SLUG, quantity: 1 });
+      expect(added.status).toBe(200);
+      return { agent, itemId: added.body.items[0].id as string };
+    }
+
+    type Send = (agent: Awaited<ReturnType<typeof register>>, itemId: string, body: unknown) => Promise<request.Response>;
+    const sendRaw = (req: request.Test, body: unknown) =>
+      body === undefined ? req : req.set('Content-Type', 'application/json').send(JSON.stringify(body));
+
+    const routes: Array<[string, Send]> = [
+      ['POST /cart/items', (agent, _id, body) => sendRaw(agent.post('/cart/items'), body)],
+      ['PATCH /cart/items/:itemId', (agent, id, body) => sendRaw(agent.patch(`/cart/items/${id}`), body)],
+      ['POST /cart/coupon', (agent, _id, body) => sendRaw(agent.post('/cart/coupon'), body)],
+    ];
+
+    it.each(routes)('%s without a body returns 400 with the exact Spanish message', async (_name, send) => {
+      const { agent, itemId } = await withItem('sin-body@example.com');
+      const res = await send(agent, itemId, undefined);
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ error: BODY_MESSAGE });
+    });
+
+    it.each(routes)('%s with an array body returns 400 with the exact Spanish message', async (_name, send) => {
+      const { agent, itemId } = await withItem('array-body@example.com');
+      const res = await send(agent, itemId, []);
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ error: BODY_MESSAGE });
+    });
+
+    const malformed: unknown[] = [
+      undefined,
+      [],
+      {},
+      null,
+      'texto',
+      5,
+      { productId: null },
+      { productId: 123 },
+      { productId: ['a'] },
+      { productId: { a: 1 } },
+      { productId: PINE_SLUG, quantity: null },
+      { productId: PINE_SLUG, quantity: '2' },
+      { productId: PINE_SLUG, quantity: 1.5 },
+      { productId: PINE_SLUG, quantity: -1 },
+      { productId: PINE_SLUG, quantity: 0 },
+      { quantity: null },
+      { quantity: '2' },
+      { quantity: [] },
+      { quantity: 1001 },
+      { code: null },
+      { code: 123 },
+      { code: [] },
+      { code: '' },
+      { code: 'con espacios!' },
+    ];
+
+    it.each(routes)('%s never returns zod English text for malformed bodies', async (_name, send) => {
+      const { agent, itemId } = await withItem('bateria@example.com');
+      for (const body of malformed) {
+        const res = await send(agent, itemId, body);
+        expect(res.status, JSON.stringify(body)).toBeLessThan(500);
+        expect(typeof res.body.error, JSON.stringify(body)).toBe('string');
+        expect(res.body.error, JSON.stringify(body)).not.toMatch(ENGLISH);
+      }
+    });
+
+    it('ignores extra fields such as priceCents and does not 500', async () => {
+      const { agent } = await withItem('extra@example.com');
+      const res = await agent.post('/cart/items').send({ productId: PINE_SLUG, quantity: 1, priceCents: 1, userId: 'x' });
+      expect(res.status).toBe(200);
+    });
+
+    it.each([
+      ['uppercase', 'ARBOL-PINO'],
+      ['encoded slash in the body', 'a%2Fb'],
+      ['too long', 'a'.repeat(101)],
+      ['with a slash', 'a/b'],
+    ])('POST /cart/items rejects a malformed productId (%s) with 400 in Spanish', async (_name, productId) => {
+      const { agent } = await withItem('slug-malo@example.com');
+      const res = await agent.post('/cart/items').send({ productId, quantity: 1 });
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ error: 'El producto no es válido' });
+    });
+  });
+
   it('applies a valid coupon once and rejects an invalid or repeated code', async () => {
     const { app } = setup();
     const agent = await register(app, 'cupon@example.com');

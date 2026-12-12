@@ -9,7 +9,8 @@ Backend de una tienda online de artículos navideños, hecho para una hackatón.
 - Tests con Vitest + Supertest en `tests/` (unitarios y de endpoints), ejecutados con `npm test`.
 - Comandos: `npm run dev`, `npm test`, `npm run typecheck`.
 - Despliegue: backend en Render (`render.yaml`) y base de datos en Supabase. Supabase expone el esquema `public` por su Data API: **cada tabla nueva lleva `ENABLE ROW LEVEL SECURITY` en su migración**.
-- Pasarela de pago en sandbox: **por definir**. Cuando se elija, anotarla aquí.
+- Pasarela de pago en sandbox: **Mercado Pago Checkout Pro** (sandbox, API REST con `fetch` nativo, sin SDK; `src/services/payment-gateway.ts`). Variables: `MP_ACCESS_TOKEN`, `MP_WEBHOOK_SECRET`, `MP_NOTIFICATION_URL`, `FRONTEND_URL`.
+- Confirmación del pago: una orden pasa a `PAID` solo en `confirmPayment` (`src/services/order.service.ts`), con el pago leído de la API de Mercado Pago por el servidor: vía el webhook `POST /payments/webhook` (firma `x-signature` verificada y luego consulta del pago por id) o vía `POST /orders/:id/refresh-payment` del dueño (busca el pago aprobado por `external_reference`). Nunca por datos del cliente.
 
 ## Reglas
 

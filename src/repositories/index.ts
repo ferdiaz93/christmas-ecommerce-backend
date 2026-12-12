@@ -1,18 +1,29 @@
 import { getPrisma } from '../lib/prisma';
 import { createPrismaCartRepository } from './prisma/cart.repository';
 import { createPrismaCouponRepository } from './prisma/coupon.repository';
+import { createPrismaOrderRepository } from './prisma/order.repository';
 import { createPrismaProductRepository } from './prisma/product.repository';
+import { createPrismaReviewRepository } from './prisma/review.repository';
+import { createPrismaShippingAddressRepository } from './prisma/shipping-address.repository';
 import { createPrismaSessionRepository } from './prisma/session.repository';
 import { createPrismaUserRepository } from './prisma/user.repository';
 import type { Repositories } from './types';
 
 export type * from './types';
-export { EmailAlreadyExistsError, InvalidProductError, ProductSlugTakenError } from './errors';
+export {
+  EmailAlreadyExistsError,
+  InvalidProductError,
+  ProductSlugTakenError,
+  ReviewAlreadyExistsError,
+} from './errors';
 export {
   createMemoryCartRepository,
   createMemoryCouponRepository,
+  createMemoryOrderRepository,
   createMemoryProductRepository,
   createMemoryRepositories,
+  createMemoryReviewRepository,
+  createMemoryShippingAddressRepository,
 } from './memory';
 
 /**
@@ -26,5 +37,8 @@ export function createPrismaRepositories(): Required<Repositories> {
     products: createPrismaProductRepository(getPrisma),
     carts: createPrismaCartRepository(getPrisma),
     coupons: createPrismaCouponRepository(getPrisma),
+    shippingAddresses: createPrismaShippingAddressRepository(getPrisma),
+    reviews: createPrismaReviewRepository(getPrisma),
+    orders: createPrismaOrderRepository(getPrisma),
   };
 }

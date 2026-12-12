@@ -37,3 +37,14 @@ services:
       # "none" if the frontend is on another site (e.g. *.vercel.app), "lax" if same site.
       - key: COOKIE_SAMESITE
         sync: false
+      # Mercado Pago Checkout Pro (sandbox). Required in production: the app does not start without them.
+      - key: MP_ACCESS_TOKEN
+        sync: false
+      - key: MP_WEBHOOK_SECRET
+        sync: false
+      # Full https URL of POST /payments/webhook on this service (Render domain, not the frontend).
+      - key: MP_NOTIFICATION_URL
+        sync: false
+      # Origin of the frontend for the back_urls (https, no trailing slash).
+      - key: FRONTEND_URL
+        sync: false

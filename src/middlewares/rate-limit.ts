@@ -4,6 +4,9 @@ import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 
 const RATE_LIMIT_MESSAGE = 'Demasiados intentos, esperá unos minutos y volvé a intentar';
 const CATALOG_RATE_LIMIT_MESSAGE = 'Demasiadas solicitudes, esperá un momento y volvé a intentar';
+const REVIEW_WRITE_RATE_LIMIT_MESSAGE = 'Enviaste demasiadas reseñas, esperá unos minutos y volvé a intentar';
+const CHECKOUT_RATE_LIMIT_MESSAGE = 'Iniciaste demasiadas compras, esperá unos minutos y volvé a intentar';
+const PAYMENT_REFRESH_RATE_LIMIT_MESSAGE = 'Consultaste el pago demasiadas veces, esperá unos minutos y volvé a intentar';
 
 export interface RateLimitRule {
   /** Requests allowed per window. */
@@ -28,15 +31,28 @@ export interface AuthRateLimits {
   registerPerIp: RateLimitRule;
 }
 
-/** Every limit of the app: auth plus the public catalog. */
+/** Every limit of the app: auth, the public catalog, review writes, checkout and payments. */
 export interface AppRateLimits extends AuthRateLimits {
   /** Failed responses (>= 400) per IP to the public GET /products endpoints (successful ones do not count). */
   catalogPerIp: RateLimitRule;
+  /** POST /products/:idOrSlug/reviews per session user (falls back to the IP), every response counts. */
+  reviewWritePerUser: RateLimitRule;
+  /** POST /checkout per session user, every response counts. */
+  checkoutPerUser: RateLimitRule;
+  /** POST /orders/:id/refresh-payment per session user, every response counts. */
+  paymentRefreshPerUser: RateLimitRule;
+  /** Failed responses (>= 400) per IP to POST /payments/webhook (successful ones do not count). */
+  webhookPerIp: RateLimitRule;
 }
 
 function clientIpKey(req: Request): string {
   // ipKeyGenerator groups IPv6 addresses by /56 so a client cannot rotate through its own prefix.
   return ipKeyGenerator(req.ip ?? '');
+}
+
+/** Session user id (set by requireAuth, never from input); the IP only if there is no user. */
+function userOrIpKey(req: Request): string {
+  return req.user ? `user|${req.user.id}` : clientIpKey(req);
 }
 
 /** Normalized email from the body (trim + lowercase), or undefined if it is not a string. */
@@ -117,5 +133,40 @@ export function createAuthRateLimiters(limits: AuthRateLimits): AuthRateLimiters
  * request from that key gets 429 until the window resets. Only meant to slow down scanners.
  */
 export function createCatalogRateLimiter(rule: RateLimitRule): RequestHandler {
+  return limiter(rule, clientIpKey, 'failed', undefined, CATALOG_RATE_LIMIT_MESSAGE);
+}
+
+/**
+ * Limiter for publishing reviews. Mount it after requireAuth so it is keyed by the session user:
+ * changing IP does not reset it, and users behind the same NAT do not share it. Every response
+ * counts (201, 400, 404, 409), so a logged-in account cannot flood the endpoint with invalid bodies
+ * either. Unauthenticated requests are rejected by requireAuth before reaching it.
+ */
+export function createReviewWriteRateLimiter(rule: RateLimitRule): RequestHandler {
+  return limiter(rule, userOrIpKey, 'all', undefined, REVIEW_WRITE_RATE_LIMIT_MESSAGE);
+}
+
+/**
+ * Limiter for POST /checkout, mounted after requireAuth (keyed by the session user). Every response
+ * counts: each checkout creates an order and calls Mercado Pago.
+ */
+export function createCheckoutRateLimiter(rule: RateLimitRule): RequestHandler {
+  return limiter(rule, userOrIpKey, 'all', undefined, CHECKOUT_RATE_LIMIT_MESSAGE);
+}
+
+/**
+ * Limiter for POST /orders/:id/refresh-payment, mounted after requireAuth (keyed by the session user).
+ * Every response counts: each request may query Mercado Pago.
+ */
+export function createPaymentRefreshRateLimiter(rule: RateLimitRule): RequestHandler {
+  return limiter(rule, userOrIpKey, 'all', undefined, PAYMENT_REFRESH_RATE_LIMIT_MESSAGE);
+}
+
+/**
+ * Per-IP limiter for the public Mercado Pago webhook. Only failed responses (401 bad signature,
+ * 400, 502...) count, so genuine notifications (200) never consume it; it slows down scanners
+ * probing the endpoint with forged signatures.
+ */
+export function createWebhookRateLimiter(rule: RateLimitRule): RequestHandler {
   return limiter(rule, clientIpKey, 'failed', undefined, CATALOG_RATE_LIMIT_MESSAGE);
 }

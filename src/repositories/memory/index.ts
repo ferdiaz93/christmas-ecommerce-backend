@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { validateProductInput, validateProductPatch } from '../../lib/product-input';
 import { buildProductSearchText, toSearchTerm } from '../../lib/search-text';
-import { EmailAlreadyExistsError } from '../errors';
+import { EmailAlreadyExistsError, ReviewAlreadyExistsError } from '../errors';
 import { SEED_COUPONS } from '../../data/seed-coupons';
 import type {
   CartItemRecord,
@@ -9,6 +9,8 @@ import type {
   CartRepository,
   CouponRecord,
   CouponRepository,
+  OrderRecord,
+  OrderRepository,
   ProductCategory,
   ProductInput,
   ProductListFilters,
@@ -16,8 +18,13 @@ import type {
   ProductRepository,
   ProductSort,
   Repositories,
+  ReviewRecord,
+  ReviewRepository,
+  ReviewWithAuthor,
   SessionRecord,
   SessionRepository,
+  ShippingAddressRecord,
+  ShippingAddressRepository,
   UserRecord,
   UserRepository,
 } from '../types';
@@ -43,6 +50,12 @@ export interface MemoryStore {
   carts?: Map<string, { id: string; userId: string; couponId: string | null }>;
   cartItems?: Map<string, CartItemRecord>;
   coupons?: Map<string, CouponRecord>;
+  /** Keyed by userId (one address per user). */
+  shippingAddresses?: Map<string, ShippingAddressRecord>;
+  /** Keyed by review id. */
+  reviews?: Map<string, ReviewRecord>;
+  /** Keyed by order id; items are embedded in each order. */
+  orders?: Map<string, OrderRecord>;
 }
 
 /**
@@ -92,6 +105,10 @@ export function createMemoryUserRepository(store: MemoryStore): UserRepository {
       return copy(user);
     },
     async deleteById(id) {
+      // Order.userId is ON DELETE RESTRICT in Postgres: a user with orders cannot be deleted.
+      for (const order of store.orders?.values() ?? []) {
+        if (order.userId === id) throw new Error('Foreign key violation: user has orders');
+      }
       store.users.delete(id);
       for (const [sid, s] of store.sessions) if (s.userId === id) store.sessions.delete(sid);
       const cartIds = new Set<string>();
@@ -172,6 +189,29 @@ function matchesFilters(p: MemoryProductRow, f: ProductListFilters, term: string
   return true;
 }
 
+/**
+ * Synchronous conditional decrement (same rule as decrementProductStock in the Prisma repository):
+ * only if stock >= quantity. Synchronous so markPaid can run it without interleaving other requests.
+ */
+function decrementStockSync(store: MemoryStore, productId: string, quantity: number): boolean {
+  if (!Number.isSafeInteger(quantity) || quantity < 1) return false;
+  const product = store.products?.get(productId);
+  if (!product || product.stock < quantity) return false;
+  store.products?.set(productId, { ...product, stock: product.stock - quantity, updatedAt: new Date() });
+  return true;
+}
+
+/** Synchronous cart wipe (items and coupon) of one user, shared by the cart and order repositories. */
+function clearCartSync(store: MemoryStore, userId: string): void {
+  for (const cart of store.carts?.values() ?? []) {
+    if (cart.userId !== userId) continue;
+    cart.couponId = null;
+    for (const [iid, item] of store.cartItems ?? []) {
+      if (item.cartId === cart.id) store.cartItems?.delete(iid);
+    }
+  }
+}
+
 /** Same rules as the Prisma repository (unique slug, validation on write, only active products listed). */
 export function createMemoryProductRepository(store: MemoryStore): ProductRepository {
   const products: Map<string, MemoryProductRow> = (store.products ??= new Map<string, MemoryProductRow>());
@@ -222,6 +262,9 @@ export function createMemoryProductRepository(store: MemoryStore): ProductReposi
       }
       products.set(id, next);
       return toRecord(next);
+    },
+    async decrementStock(productId, quantity) {
+      return decrementStockSync(store, productId, quantity);
     },
   };
 }
@@ -327,6 +370,10 @@ export function createMemoryCartRepository(store: MemoryStore): CartRepository {
       const cart = carts.get(cartId);
       if (cart) cart.couponId = null;
     },
+
+    async clearForUser(userId) {
+      clearCartSync(store, userId);
+    },
   };
 }
 
@@ -352,6 +399,187 @@ export function createMemoryCouponRepository(store: MemoryStore): CouponReposito
   };
 }
 
+/**
+ * One address per user, keyed by userId. Rows of users that no longer exist are ignored and
+ * dropped on read, which mirrors the ON DELETE CASCADE of the Prisma schema.
+ */
+export function createMemoryShippingAddressRepository(store: MemoryStore): ShippingAddressRepository {
+  const addresses = (store.shippingAddresses ??= new Map<string, ShippingAddressRecord>());
+  return {
+    async findByUserId(userId) {
+      const address = addresses.get(userId);
+      if (!address) return null;
+      if (!store.users.has(userId)) {
+        addresses.delete(userId);
+        return null;
+      }
+      return { ...address };
+    },
+
+    async upsertForUser(userId, data) {
+      if (!store.users.has(userId)) throw new Error('Foreign key violation: user does not exist');
+      const now = new Date();
+      const current = addresses.get(userId);
+      const address: ShippingAddressRecord = {
+        id: current?.id ?? randomUUID(),
+        userId,
+        recipientName: data.recipientName,
+        phone: data.phone,
+        street: data.street,
+        apartment: data.apartment,
+        city: data.city,
+        province: data.province,
+        postalCode: data.postalCode,
+        notes: data.notes,
+        createdAt: current?.createdAt ?? now,
+        updatedAt: now,
+      };
+      addresses.set(userId, address);
+      return { ...address };
+    },
+  };
+}
+
+/**
+ * Same rules as the Prisma repository: one review per user and product (ReviewAlreadyExistsError),
+ * the user and the product must exist, newest first. Reviews of users that no longer exist are
+ * ignored and dropped on read, which mirrors the ON DELETE CASCADE of the Prisma schema.
+ */
+export function createMemoryReviewRepository(store: MemoryStore): ReviewRepository {
+  const reviews = (store.reviews ??= new Map<string, ReviewRecord>());
+
+  function withAuthor(review: ReviewRecord, email: string): ReviewWithAuthor {
+    return { ...review, authorEmail: email };
+  }
+
+  return {
+    async listByProduct(productId, { skip, take }) {
+      const matches: ReviewWithAuthor[] = [];
+      for (const [rid, review] of reviews) {
+        if (review.productId !== productId) continue;
+        const author = store.users.get(review.userId);
+        if (!author) {
+          reviews.delete(rid);
+          continue;
+        }
+        matches.push(withAuthor(review, author.email));
+      }
+      // Newest first; id breaks ties, as in the Prisma repository.
+      matches.sort(
+        (a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0),
+      );
+      return { items: matches.slice(skip, skip + take), total: matches.length };
+    },
+
+    async create({ productId, userId, body }) {
+      const author = store.users.get(userId);
+      if (!author) throw new Error('Foreign key violation: user does not exist');
+      if (!store.products?.has(productId)) throw new Error('Foreign key violation: product does not exist');
+      for (const r of reviews.values()) {
+        if (r.productId === productId && r.userId === userId) throw new ReviewAlreadyExistsError();
+      }
+      // Strictly increasing createdAt so "newest first" follows insertion order, even within one ms.
+      let last = 0;
+      for (const r of reviews.values()) last = Math.max(last, r.createdAt.getTime());
+      const createdAt = new Date(Math.max(Date.now(), last + 1));
+      const review: ReviewRecord = { id: randomUUID(), productId, userId, body, createdAt, updatedAt: createdAt };
+      reviews.set(review.id, review);
+      return withAuthor({ ...review }, author.email);
+    },
+  };
+}
+
+function orderCopy(order: OrderRecord): OrderRecord {
+  return {
+    ...order,
+    shippingAddress: { ...order.shippingAddress },
+    items: order.items.map((item) => ({ ...item })),
+  };
+}
+
+/**
+ * Same rules as the Prisma repository: orders are scoped by userId for customer lookups, newest
+ * first, mpPaymentId is unique, and markPaid is atomic and idempotent (the check-and-set and its
+ * side effects run synchronously, so no other request can interleave).
+ */
+export function createMemoryOrderRepository(store: MemoryStore): OrderRepository {
+  const orders = (store.orders ??= new Map<string, OrderRecord>());
+  return {
+    async create(data) {
+      if (!store.users.has(data.userId)) throw new Error('Foreign key violation: user does not exist');
+      for (const item of data.items) {
+        if (!store.products?.has(item.productId)) throw new Error('Foreign key violation: product does not exist');
+      }
+      // Strictly increasing createdAt so "newest first" follows insertion order, even within one ms.
+      let last = 0;
+      for (const o of orders.values()) last = Math.max(last, o.createdAt.getTime());
+      const createdAt = new Date(Math.max(Date.now(), last + 1));
+      const id = randomUUID();
+      const order: OrderRecord = {
+        id,
+        userId: data.userId,
+        status: 'PENDING_PAYMENT',
+        subtotalCents: data.subtotalCents,
+        discountCents: data.discountCents,
+        totalCents: data.totalCents,
+        couponCode: data.couponCode,
+        currency: 'ARS',
+        shippingAddress: { ...data.shippingAddress },
+        mpPreferenceId: null,
+        mpPaymentId: null,
+        paidAt: null,
+        stockShortage: false,
+        createdAt,
+        updatedAt: createdAt,
+        items: data.items.map((item) => ({ ...item, id: randomUUID(), orderId: id })),
+      };
+      orders.set(id, order);
+      return orderCopy(order);
+    },
+
+    async setPreferenceId(orderId, preferenceId) {
+      const order = orders.get(orderId);
+      if (!order) return;
+      order.mpPreferenceId = preferenceId;
+      order.updatedAt = new Date();
+    },
+
+    async findById(id) {
+      const order = orders.get(id);
+      return order ? orderCopy(order) : null;
+    },
+
+    async findByIdForUser(userId, id) {
+      const order = orders.get(id);
+      return order && order.userId === userId ? orderCopy(order) : null;
+    },
+
+    async listByUser(userId, { skip, take }) {
+      const matches = [...orders.values()]
+        .filter((o) => o.userId === userId)
+        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+      return { items: matches.slice(skip, skip + take).map(orderCopy), total: matches.length };
+    },
+
+    async markPaid({ orderId, mpPaymentId, paidAt }) {
+      const order = orders.get(orderId);
+      if (!order || order.status !== 'PENDING_PAYMENT') return false;
+      for (const other of orders.values()) {
+        if (other.id !== orderId && other.mpPaymentId === mpPaymentId) return false;
+      }
+      order.status = 'PAID';
+      order.mpPaymentId = mpPaymentId;
+      order.paidAt = paidAt;
+      order.updatedAt = new Date();
+      for (const item of order.items) {
+        if (!decrementStockSync(store, item.productId, item.quantity)) order.stockShortage = true;
+      }
+      clearCartSync(store, order.userId);
+      return true;
+    },
+  };
+}
+
 export function createMemoryRepositories(options: MemoryRepositoriesOptions = {}): Required<Repositories> {
   const store: MemoryStore = {
     users: new Map(),
@@ -360,6 +588,9 @@ export function createMemoryRepositories(options: MemoryRepositoriesOptions = {}
     carts: new Map(),
     cartItems: new Map(),
     coupons: new Map(),
+    shippingAddresses: new Map(),
+    reviews: new Map(),
+    orders: new Map(),
   };
   const coupons = createMemoryCouponRepository(store);
   const repositories = {
@@ -368,6 +599,9 @@ export function createMemoryRepositories(options: MemoryRepositoriesOptions = {}
     products: createMemoryProductRepository(store),
     carts: createMemoryCartRepository(store),
     coupons,
+    shippingAddresses: createMemoryShippingAddressRepository(store),
+    reviews: createMemoryReviewRepository(store),
+    orders: createMemoryOrderRepository(store),
   };
   preloadProducts(store, options.products ?? []);
   for (const coupon of SEED_COUPONS) {

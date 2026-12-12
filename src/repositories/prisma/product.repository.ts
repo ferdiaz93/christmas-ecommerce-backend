@@ -32,6 +32,24 @@ function buildWhere(f: ProductListFilters, term: string | undefined): Prisma.Pro
   return where;
 }
 
+/**
+ * The only stock write outside update(): a single conditional UPDATE ... WHERE stock >= quantity,
+ * so concurrent payments can never take stock below zero. Exported so the order repository can run
+ * it inside its payment transaction (pass the transaction client). Returns false if nothing changed.
+ */
+export async function decrementProductStock(
+  client: Prisma.TransactionClient,
+  productId: string,
+  quantity: number,
+): Promise<boolean> {
+  if (!Number.isSafeInteger(quantity) || quantity < 1) return false;
+  const result = await client.product.updateMany({
+    where: { id: productId, stock: { gte: quantity } },
+    data: { stock: { decrement: quantity } },
+  });
+  return result.count === 1;
+}
+
 export function createPrismaProductRepository(getClient: () => PrismaClient): ProductRepository {
   return {
     async listActive(filters) {
@@ -95,6 +113,10 @@ export function createPrismaProductRepository(getClient: () => PrismaClient): Pr
         }
         return tx.product.update({ where: { id }, data, omit: OMIT });
       });
+    },
+
+    decrementStock(productId, quantity) {
+      return decrementProductStock(getClient(), productId, quantity);
     },
   };
 }

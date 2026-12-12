@@ -2,6 +2,7 @@ import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { HttpError } from '../lib/http-error';
 import { PRODUCT_CATEGORIES } from '../lib/product-categories';
+import { ID_OR_SLUG, intParam } from '../lib/product-params';
 import { parseInput } from '../lib/validation';
 import { PRODUCT_NOT_FOUND, type ProductService } from '../services/product.service';
 
@@ -17,14 +18,6 @@ const QUERY_KEYS = ['q', 'category', 'minPrice', 'maxPrice', 'inStock', 'sort', 
 
 // Control characters (including NUL, which PostgreSQL rejects in text parameters).
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
-
-/** Digits only (no sign, decimals, exponent or spaces), then range-checked. */
-const intParam = (message: string, min: number, max: number) =>
-  z
-    .string({ error: message })
-    .regex(/^\d{1,10}$/, { error: message })
-    .transform(Number)
-    .refine((n) => n >= min && n <= max, { error: message });
 
 const MIN_PRICE_INVALID = 'El precio mínimo debe ser un número entero de centavos mayor o igual a 0';
 const MAX_PRICE_INVALID = 'El precio máximo debe ser un número entero de centavos mayor o igual a 0';
@@ -86,9 +79,6 @@ function pickListQuery(query: Request['query']): Record<string, unknown> {
   }
   return picked;
 }
-
-/** cuid (Prisma), UUID (in-memory) and kebab-case slugs all fit here. */
-const ID_OR_SLUG = /^[a-z0-9-]{1,100}$/;
 
 export function createProductController(productService: ProductService) {
   return {

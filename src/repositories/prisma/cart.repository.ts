@@ -1,4 +1,4 @@
-import type { PrismaClient } from '@prisma/client';
+import type { Prisma, PrismaClient } from '@prisma/client';
 import type { CartItemRecord, CartRecord, CartRepository } from '../types';
 
 function toItem(item: {
@@ -17,6 +17,15 @@ function toItem(item: {
     createdAt: item.createdAt,
     updatedAt: item.updatedAt,
   };
+}
+
+/**
+ * Empties the user's cart (items and coupon). Exported so the order repository can run it inside
+ * its payment transaction (pass the transaction client).
+ */
+export async function clearCartOfUser(client: Prisma.TransactionClient, userId: string): Promise<void> {
+  await client.cartItem.deleteMany({ where: { cart: { userId } } });
+  await client.cart.updateMany({ where: { userId }, data: { couponId: null } });
 }
 
 export function createPrismaCartRepository(getClient: () => PrismaClient): CartRepository {
@@ -91,6 +100,10 @@ export function createPrismaCartRepository(getClient: () => PrismaClient): CartR
         where: { id: cartId },
         data: { couponId: null },
       });
+    },
+
+    clearForUser(userId) {
+      return clearCartOfUser(getClient(), userId);
     },
   };
 }

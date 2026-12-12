@@ -125,6 +125,13 @@ export interface ProductRepository {
    * Throws InvalidProductError (invalid field).
    */
   update(id: string, patch: ProductPatch): Promise<ProductRecord | null>;
+  /**
+   * Stock-only write used when an order is paid: subtracts quantity (an integer >= 1) only if the
+   * product (active or not) still has stock >= quantity, in a single conditional update, so stock
+   * never goes negative under concurrent payments. Returns false (and changes nothing) otherwise.
+   * name and description are untouched, so searchText stays in sync.
+   */
+  decrementStock(productId: string, quantity: number): Promise<boolean>;
 }
 
 export interface CartItemRecord {
@@ -176,6 +183,137 @@ export interface CartRepository {
    */
   setCouponOnce(cartId: string, couponId: string): Promise<boolean>;
   clearCoupon(cartId: string): Promise<void>;
+  /** Removes every item of the user's cart and its coupon. No-op if the user has no cart. */
+  clearForUser(userId: string): Promise<void>;
+}
+
+/** Editable fields of a shipping address, already validated and trimmed. Empty optionals are null. */
+export interface ShippingAddressInput {
+  recipientName: string;
+  phone: string;
+  /** Street and number. */
+  street: string;
+  apartment: string | null;
+  city: string;
+  province: string;
+  /** Uppercase CPA ("C1425ABC") or 4 digits. */
+  postalCode: string;
+  notes: string | null;
+}
+
+export interface ShippingAddressRecord extends ShippingAddressInput {
+  id: string;
+  userId: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+/** Every method is scoped to one user: callers pass the id from the session, never from input. */
+export interface ShippingAddressRepository {
+  /** The user's address, or null if they never saved one. Checkout reads it from here. */
+  findByUserId(userId: string): Promise<ShippingAddressRecord | null>;
+  /** Creates the user's address or replaces every field of the existing one. */
+  upsertForUser(userId: string, data: ShippingAddressInput): Promise<ShippingAddressRecord>;
+}
+
+/** Review row as stored. Internal: public responses never include userId (see review.service.ts). */
+export interface ReviewRecord {
+  id: string;
+  productId: string;
+  userId: string;
+  body: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+/**
+ * Review plus its author's email, only so the service can derive the public alias.
+ * Never send authorEmail (nor userId) in a response.
+ */
+export interface ReviewWithAuthor extends ReviewRecord {
+  authorEmail: string;
+}
+
+export interface ReviewRepository {
+  /** Page of the product's reviews, newest first (ties broken by id), plus the total count. */
+  listByProduct(
+    productId: string,
+    page: { skip: number; take: number },
+  ): Promise<{ items: ReviewWithAuthor[]; total: number }>;
+  /**
+   * Creates the review. userId comes from the session and productId from an active product already
+   * resolved by the caller. Throws ReviewAlreadyExistsError if the user already reviewed the product.
+   */
+  create(data: { productId: string; userId: string; body: string }): Promise<ReviewWithAuthor>;
+}
+
+export type OrderStatus = 'PENDING_PAYMENT' | 'PAID';
+
+/** Copy of a product line at checkout time. */
+export interface OrderItemRecord {
+  id: string;
+  orderId: string;
+  productId: string;
+  productName: string;
+  productSlug: string;
+  unitPriceCents: number;
+  quantity: number;
+  lineTotalCents: number;
+}
+
+/**
+ * Order row with its items. userId, mpPreferenceId, mpPaymentId and stockShortage are internal:
+ * the customer view (toPublicOrder in order.service.ts) never includes them.
+ */
+export interface OrderRecord {
+  id: string;
+  userId: string;
+  status: OrderStatus;
+  subtotalCents: number;
+  discountCents: number;
+  totalCents: number;
+  couponCode: string | null;
+  currency: string;
+  /** Copy of the profile address at checkout time. */
+  shippingAddress: ShippingAddressInput;
+  mpPreferenceId: string | null;
+  mpPaymentId: string | null;
+  paidAt: Date | null;
+  stockShortage: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+  items: OrderItemRecord[];
+}
+
+/** Everything is computed by the server (cart.service totals + the profile address). */
+export interface NewOrderInput {
+  userId: string;
+  subtotalCents: number;
+  discountCents: number;
+  totalCents: number;
+  couponCode: string | null;
+  shippingAddress: ShippingAddressInput;
+  items: Omit<OrderItemRecord, 'id' | 'orderId'>[];
+}
+
+export interface OrderRepository {
+  /** Creates the order (PENDING_PAYMENT, currency ARS) and its items atomically. */
+  create(data: NewOrderInput): Promise<OrderRecord>;
+  setPreferenceId(orderId: string, preferenceId: string): Promise<void>;
+  /** Any order by id. Only for server-side payment confirmation, never for customer lookups. */
+  findById(id: string): Promise<OrderRecord | null>;
+  /** The order only if it belongs to userId (from the session); null otherwise. */
+  findByIdForUser(userId: string, id: string): Promise<OrderRecord | null>;
+  /** Page of the user's orders, newest first (ties broken by id), plus the total count. */
+  listByUser(userId: string, page: { skip: number; take: number }): Promise<{ items: OrderRecord[]; total: number }>;
+  /**
+   * Atomic, idempotent PENDING_PAYMENT -> PAID transition. In one transaction: sets status, mpPaymentId
+   * and paidAt only if the order is still PENDING_PAYMENT; discounts the stock of every item with
+   * ProductRepository-style conditional updates (stockShortage = true if one cannot be discounted);
+   * empties the user's cart and removes its coupon. Returns false and changes nothing if the order
+   * does not exist, is not pending, or mpPaymentId already paid another order.
+   */
+  markPaid(data: { orderId: string; mpPaymentId: string; paidAt: Date }): Promise<boolean>;
 }
 
 export interface Repositories {
@@ -193,4 +331,12 @@ export interface Repositories {
   carts?: CartRepository;
   /** Optional for the same reason as carts. createApp() uses an empty in-memory list when missing. */
   coupons?: CouponRepository;
+  /**
+   * Optional for the same reason as carts. createApp() uses an empty in-memory store when missing.
+   */
+  shippingAddresses?: ShippingAddressRepository;
+  /** Optional for the same reason as carts. createApp() uses an empty in-memory store when missing. */
+  reviews?: ReviewRepository;
+  /** Optional for the same reason as carts. createApp() uses an empty in-memory store when missing. */
+  orders?: OrderRepository;
 }

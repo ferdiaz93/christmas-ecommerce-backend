@@ -1,6 +1,6 @@
 # API de christmas-ecommerce (guía para frontend)
 
-Documentación de la API del backend. Hoy cubre las funciones 1 a 3 de la consigna (registro, login y logout; catálogo con búsqueda y filtros; detalle de producto). El resto se agrega en [Próximamente](#7-próximamente).
+Documentación de la API del backend. Hoy cubre las funciones 1 a 5, 8 y 9 de la consigna (registro, login y logout; catálogo con búsqueda y filtros; detalle de producto; carrito; cupón de descuento; perfil con dirección de envío; reseñas de productos). El resto se agrega en [Próximamente](#7-próximamente).
 
 ## Índice
 
@@ -15,6 +15,16 @@ Documentación de la API del backend. Hoy cubre las funciones 1 a 3 de la consig
    - [GET /api/products](#get-apiproducts)
    - [GET /api/products/categories](#get-apiproductscategories)
    - [GET /api/products/:idOrSlug](#get-apiproductsidorslug)
+   - [GET /api/products/:idOrSlug/reviews](#get-apiproductsidorslugreviews)
+   - [POST /api/products/:idOrSlug/reviews](#post-apiproductsidorslugreviews)
+   - [Objeto `Cart`](#objeto-cart)
+   - [GET /api/cart](#get-apicart)
+   - [POST /api/cart/items](#post-apicartitems)
+   - [PATCH /api/cart/items/:itemId](#patch-apicartitemsitemid)
+   - [DELETE /api/cart/items/:itemId](#delete-apicartitemsitemid)
+   - [POST /api/cart/coupon](#post-apicartcoupon)
+   - [GET /api/profile](#get-apiprofile)
+   - [PUT /api/profile/address](#put-apiprofileaddress)
 4. [Límites de intentos (rate limits)](#4-límites-de-intentos-rate-limits)
 5. [Ejemplos de código TypeScript](#5-ejemplos-de-código-typescript)
 6. [Flujo al iniciar la app](#6-flujo-al-iniciar-la-app)
@@ -101,7 +111,7 @@ Nunca incluye stack traces ni detalles internos.
 | Código | Cuándo | Mensaje |
 |---|---|---|
 | 400 | Validación fallida (mensaje específico de cada endpoint) | El de la validación, p. ej. `El email no es válido` |
-| 400 | JSON mal formado | `El cuerpo de la solicitud no es un JSON válido` |
+| 400 | JSON mal formado, o un JSON cuyo valor de nivel superior no es objeto ni array (`"texto"`, `1`, `null`, `true`): `express.json` está en modo estricto | `El cuerpo de la solicitud no es un JSON válido` |
 | 400 | Otro error de solicitud sin mensaje propio | `Solicitud inválida` |
 | 401 | Sin sesión, sesión vencida o desconocida | `No autenticado` |
 | 403 | Origen no permitido (protección CSRF) o rol insuficiente | `Acceso denegado` |
@@ -462,6 +472,413 @@ Detalle de un producto, buscado por `id` o por `slug`. Es la página del product
 - Cookie: no la usa.
 - Nota: para URLs lindas usá el `slug` (`/productos/arbol-abeto-premium-210`) y pedí el detalle con ese mismo valor.
 
+### GET /api/products/:idOrSlug/reviews
+
+Reseñas de un producto, las más nuevas primero. Cualquiera las puede leer.
+
+- Auth: no (público).
+- Params: `idOrSlug` con las mismas reglas que [GET /api/products/:idOrSlug](#get-apiproductsidorslug).
+- Query (mismos parámetros, límites y mensajes que el listado del catálogo; los parámetros desconocidos se ignoran y uno vacío cuenta como ausente):
+
+| Param | Default | Reglas |
+|---|---|---|
+| `page` | `1` | Entero entre 1 y 10000 |
+| `limit` | `12` | Entero entre 1 y 50 (reseñas por página) |
+
+- Respuesta `200` (misma forma de paginado que `GET /api/products`):
+
+```json
+{
+  "items": [
+    {
+      "id": "cmrev123def456ghi789jkl0",
+      "body": "Llegó rápido y es igual a la foto.\nMuy recomendable.",
+      "author": "a***",
+      "createdAt": "2026-12-12T21:00:00.000Z"
+    }
+  ],
+  "page": 1,
+  "limit": 12,
+  "total": 1,
+  "totalPages": 1
+}
+```
+
+- `author` es un alias sin datos personales: la primera letra del email del autor seguida de `***`. La respuesta nunca trae el email ni el id del autor.
+- Errores:
+
+| Código | Mensaje | Cuándo |
+|---|---|---|
+| 404 | `Producto no encontrado` | No existe, está dado de baja o el parámetro tiene un formato inválido |
+| 400 | `La página debe ser un número entero entre 1 y 10000` | `page` inválido |
+| 400 | `El límite debe ser un número entero entre 1 y 50` | `limit` inválido |
+| 400 | `El parámetro page no puede repetirse` | Parámetro repetido (igual para `limit`) |
+| 429 | `Demasiadas solicitudes, esperá un momento y volvé a intentar` | Límite del catálogo por IP (sección 4; comparte el contador con el catálogo) |
+
+- Cookie: no la usa.
+- **Mostrá `body` como texto, nunca como HTML** (en React, `{review.body}`, nunca `dangerouslySetInnerHTML`). Puede traer saltos de línea (`\n`): usá `white-space: pre-line` para respetarlos.
+
+### POST /api/products/:idOrSlug/reviews
+
+Publica una reseña del producto con el usuario logueado. Cada usuario puede publicar **una** reseña por producto.
+
+- Auth: requiere cookie de sesión `sid` válida (cualquier rol). El autor sale siempre de la sesión y el producto de la URL.
+- Body (`application/json`):
+
+| Campo | Tipo | Obligatorio | Reglas |
+|---|---|---|---|
+| `body` | string | Sí | Texto libre de 3 a 1000 caracteres, contados después de recortar los espacios de los extremos (un emoji cuenta como 1). Admite saltos de línea (`\n`) |
+
+Reglas del texto (las mismas del perfil):
+
+- No se aceptan caracteres invisibles o de control: controles C0/C1 (incluidos tabulador y `\r`, así que convertí `\r\n` a `\n`), caracteres de formato como los de ancho cero, el BOM o los bidi, los separadores U+2028/U+2029, los caracteres de uso privado y los surrogates UTF-16 sueltos (texto mal codificado; los emojis, incluso los más nuevos, se aceptan). Se rechazan aunque estén en los extremos.
+- No se aceptan los caracteres `<` ni `>`.
+- Cualquier campo extra (`userId`, `productId`, `author`, `createdAt`...) se rechaza con 400.
+
+- Request de ejemplo:
+
+```http
+POST /api/products/arbol-abeto-premium-210/reviews
+Content-Type: application/json
+
+{ "body": "Llegó rápido y es igual a la foto.\nMuy recomendable." }
+```
+
+- Respuesta `201` (la reseña con el mismo formato que en el listado):
+
+```json
+{
+  "review": {
+    "id": "cmrev123def456ghi789jkl0",
+    "body": "Llegó rápido y es igual a la foto.\nMuy recomendable.",
+    "author": "a***",
+    "createdAt": "2026-12-12T21:00:00.000Z"
+  }
+}
+```
+
+- Errores:
+
+| Código | Mensaje | Cuándo |
+|---|---|---|
+| 400 | `La reseña debe enviarse como un objeto JSON con el campo «body»` | Body ausente, falta `Content-Type: application/json`, es un array (`[]`) o trae campos desconocidos |
+| 400 | `La reseña debe tener entre 3 y 1000 caracteres` | `body` ausente, de otro tipo, demasiado corto o demasiado largo |
+| 400 | `La reseña contiene caracteres no permitidos` | Caracteres invisibles o de control |
+| 400 | `La reseña no puede contener los caracteres < ni >` | `<` o `>` en el texto |
+| 400 | `El cuerpo de la solicitud no es un JSON válido` | JSON mal formado, o un body JSON que es string, número, booleano o `null` (lo rechaza `express.json` antes de validar la reseña) |
+| 401 | `No autenticado` | Sin sesión, sesión vencida o desconocida |
+| 403 | `Acceso denegado` | Origen no permitido (protección CSRF) |
+| 404 | `Producto no encontrado` | No existe, está dado de baja o el parámetro tiene un formato inválido |
+| 409 | `Ya publicaste una reseña para este producto` | El usuario ya reseñó ese producto |
+| 429 | `Enviaste demasiadas reseñas, esperá unos minutos y volvé a intentar` | Límite de reseñas por usuario (sección 4) |
+
+- Cookie: no la toca.
+
+### Objeto `Cart`
+
+Todas las rutas del carrito responden el carrito completo del usuario logueado, ya recalculado. Los precios salen siempre del catálogo en el momento de la consulta: el servidor ignora cualquier precio o total que mande el cliente.
+
+```json
+{
+  "items": [
+    {
+      "id": "cmcart123def456ghi789jkl0",
+      "quantity": 3,
+      "lineTotalCents": 56999700,
+      "product": {
+        "id": "cmabc123def456ghi789jkl3",
+        "slug": "arbol-pino-nevado-180",
+        "name": "Árbol de Navidad Pino Nevado 1,80 m",
+        "description": "Árbol artificial con puntas nevadas y 600 ramas. Incluye base metálica plegable.",
+        "priceCents": 18999900,
+        "stock": 8,
+        "imageUrl": "https://placehold.co/600x600/166534/ffffff/png?text=%C3%81rbol%20de%20Navidad%20Pino%20Nevado%201%2C80%20m",
+        "category": "TREES",
+        "categoryLabel": "Árboles"
+      }
+    }
+  ],
+  "subtotalCents": 56999700,
+  "discountCents": 5699970,
+  "totalCents": 51299730,
+  "coupon": { "code": "NAVIDAD10" }
+}
+```
+
+| Campo | Tipo | Notas |
+|---|---|---|
+| `items[].id` | string | Id de la **línea del carrito** (no del producto). Es el `:itemId` de `PATCH` y `DELETE` |
+| `items[].quantity` | number | Unidades de ese producto (entero, 1 a 1000) |
+| `items[].lineTotalCents` | number | `priceCents × quantity`, en centavos |
+| `items[].product` | `Product` | Ver [Objeto Product](#objeto-product). Si un producto se da de baja, su línea deja de aparecer y no suma |
+| `subtotalCents` | number | Suma de `lineTotalCents` |
+| `discountCents` | number | Descuento del cupón: `floor(subtotalCents × porcentaje / 100)`. `0` sin cupón |
+| `totalCents` | number | `subtotalCents - discountCents` |
+| `coupon` | `{ code: string }` \| `null` | Cupón aplicado. Uno solo por compra |
+
+Carrito vacío (o sin carrito todavía):
+
+```json
+{ "items": [], "subtotalCents": 0, "discountCents": 0, "totalCents": 0, "coupon": null }
+```
+
+```ts
+export interface CartItem {
+  id: string;
+  quantity: number;
+  lineTotalCents: number;
+  product: Product;
+}
+
+export interface Cart {
+  items: CartItem[];
+  subtotalCents: number;
+  discountCents: number;
+  totalCents: number;
+  coupon: { code: string } | null;
+}
+```
+
+Reglas comunes a todas las rutas del carrito:
+
+- Auth: requieren cookie de sesión `sid` válida (cualquier rol). El carrito siempre es el del usuario de la sesión; las líneas de otro usuario responden 404 como si no existieran.
+- Los `POST`, `PATCH` y `DELETE` pasan por la protección CSRF (`403 Acceso denegado` si el `Origin` no está permitido).
+- Body JSON con `Content-Type: application/json`. Los campos extra (por ejemplo `priceCents` o `userId`) se ignoran.
+- Sin limitador de intentos.
+
+Errores comunes a las rutas con body (`POST /cart/items`, `PATCH /cart/items/:itemId`, `POST /cart/coupon`):
+
+| Código | Mensaje | Cuándo |
+|---|---|---|
+| 400 | `El cuerpo de la solicitud no es un JSON válido` | JSON mal formado, o un body JSON que es string, número, booleano o `null` |
+| 400 | `El pedido debe enviarse como un objeto JSON con campos válidos` | Falta `Content-Type: application/json` (el body llega vacío) o el body es un array |
+| 401 | `No autenticado` | Sin sesión, sesión vencida o desconocida |
+| 403 | `Acceso denegado` | Origen no permitido (protección CSRF) |
+
+### GET /api/cart
+
+Devuelve el carrito del usuario logueado.
+
+- Body: no.
+- Respuesta `200`: un [`Cart`](#objeto-cart) (vacío si todavía no agregó nada).
+- Errores: `401 No autenticado`.
+- Cookie: no la toca.
+
+### POST /api/cart/items
+
+Agrega un producto al carrito. Si el producto ya está, **suma** la cantidad a la línea existente.
+
+- Body:
+
+| Campo | Tipo | Obligatorio | Reglas |
+|---|---|---|---|
+| `productId` | string | Sí | `id` o `slug` del producto. Solo minúsculas, números y guiones, 1 a 100 caracteres |
+| `quantity` | number | No (default `1`) | Entero de 1 a 1000 (un número JSON, no un string) |
+
+- Request de ejemplo:
+
+```http
+POST /api/cart/items
+Content-Type: application/json
+
+{ "productId": "arbol-pino-nevado-180", "quantity": 2 }
+```
+
+- Respuesta `200`: el [`Cart`](#objeto-cart) actualizado.
+- Errores (además de los comunes):
+
+| Código | Mensaje | Cuándo |
+|---|---|---|
+| 400 | `El producto no es válido` | `productId` ausente, de otro tipo o con formato inválido |
+| 400 | `La cantidad debe ser un número entero entre 1 y 1000` | `quantity` no entero, string, menor que 1 o mayor que 1000 |
+| 404 | `Producto no encontrado` | El producto no existe o está dado de baja |
+| 409 | `No hay stock suficiente` | La cantidad resultante de la línea supera el `stock` (también si el producto está agotado) |
+
+### PATCH /api/cart/items/:itemId
+
+Cambia la cantidad de una línea del carrito (la reemplaza, no la suma).
+
+- Params: `itemId` es el `items[].id` del carrito (no el id del producto).
+- Body:
+
+| Campo | Tipo | Obligatorio | Reglas |
+|---|---|---|---|
+| `quantity` | number | Sí | Entero de 1 a 1000. Para quitar la línea usá `DELETE` |
+
+- Respuesta `200`: el [`Cart`](#objeto-cart) actualizado.
+- Errores (además de los comunes):
+
+| Código | Mensaje | Cuándo |
+|---|---|---|
+| 400 | `La cantidad debe ser un número entero entre 1 y 1000` | `quantity` ausente, no entero, menor que 1 o mayor que 1000 |
+| 404 | `El producto no está en el carrito` | La línea no existe, es de otro usuario o el `itemId` tiene un formato inválido |
+| 404 | `Producto no encontrado` | El producto de la línea fue dado de baja |
+| 409 | `No hay stock suficiente` | `quantity` supera el `stock` del producto |
+
+### DELETE /api/cart/items/:itemId
+
+Quita una línea del carrito. Si era la última, también se quita el cupón.
+
+- Params: `itemId` como en `PATCH`. Body: no.
+- Respuesta `200`: el [`Cart`](#objeto-cart) actualizado.
+- Errores: `404 El producto no está en el carrito` (la línea no existe, ya se borró, es de otro usuario o el formato es inválido), `401 No autenticado`, `403 Acceso denegado`.
+
+### POST /api/cart/coupon
+
+Aplica un cupón de descuento al carrito. Se acepta **un solo cupón por compra**: el descuento se recalcula solo cuando cambian las cantidades.
+
+- Body:
+
+| Campo | Tipo | Obligatorio | Reglas |
+|---|---|---|---|
+| `code` | string | Sí | Se recortan los espacios y se pasa a mayúsculas (`" navidad10 "` vale). Solo letras y números, 1 a 32 caracteres |
+
+Cupones disponibles con el seed (`src/data/seed-coupons.ts`), para probar:
+
+| Código | Descuento |
+|---|---|
+| `NAVIDAD10` | 10 % del subtotal |
+
+- Request de ejemplo:
+
+```http
+POST /api/cart/coupon
+Content-Type: application/json
+
+{ "code": "NAVIDAD10" }
+```
+
+- Respuesta `200`: el [`Cart`](#objeto-cart) con `coupon`, `discountCents` y `totalCents` actualizados.
+- Errores (además de los comunes):
+
+| Código | Mensaje | Cuándo |
+|---|---|---|
+| 400 | `El cupón no es válido` | Código ausente, de otro tipo, con formato inválido, inexistente o inactivo |
+| 400 | `Agregá un producto antes de aplicar el cupón` | El carrito está vacío |
+| 409 | `El cupón ya está aplicado en esta compra` | El carrito ya tiene un cupón (el mismo u otro) |
+
+### GET /api/profile
+
+Devuelve el perfil del usuario logueado: sus datos y su dirección de envío.
+
+- Auth: requiere cookie de sesión `sid` válida (cualquier rol). El usuario sale siempre de la sesión; no hay forma de pedir el perfil de otro.
+- Body: no.
+- Respuesta `200` (con dirección guardada):
+
+```json
+{
+  "user": { "id": "…", "email": "ana@example.com", "role": "CUSTOMER" },
+  "shippingAddress": {
+    "recipientName": "Ana Pérez",
+    "phone": "+54 11 5555-1234",
+    "street": "Av. Siempreviva 742",
+    "apartment": "3B",
+    "city": "Buenos Aires",
+    "province": "CABA",
+    "postalCode": "C1425ABC",
+    "notes": "Tocar timbre\nsegundo piso",
+    "updatedAt": "2026-12-12T18:30:00.000Z"
+  }
+}
+```
+
+Si el usuario todavía no guardó una dirección, `shippingAddress` es `null`:
+
+```json
+{ "user": { "id": "…", "email": "ana@example.com", "role": "CUSTOMER" }, "shippingAddress": null }
+```
+
+- Errores:
+
+| Código | Mensaje | Cuándo |
+|---|---|---|
+| 401 | `No autenticado` | Sin cookie, token inválido, sesión desconocida o vencida |
+
+- Cookie: no la toca.
+- Headers: la respuesta lleva `Cache-Control: no-store` (contiene datos personales; ni el navegador ni un proxy la guardan).
+- Notas: la dirección no trae `id` ni `userId`. Es la que se usa en el checkout y la que se ve reflejada en el pedido.
+
+### PUT /api/profile/address
+
+Crea o reemplaza la dirección de envío del usuario logueado. Cada usuario tiene una sola dirección: cada `PUT` reemplaza **todos** los campos (los opcionales que no mandes quedan en `null`).
+
+- Auth: requiere cookie de sesión `sid` válida (cualquier rol). La dirección siempre se guarda para el usuario de la sesión.
+- Body (`application/json`; sin `Content-Type: application/json` el body llega vacío y se responde 400):
+
+| Campo | Tipo | Obligatorio | Máximo | Reglas |
+|---|---|---|---|---|
+| `recipientName` | string | Sí | 100 | Nombre de quien recibe |
+| `phone` | string | Sí | 30 | Solo números, espacios, `+`, `-` y paréntesis, con al menos 6 dígitos |
+| `street` | string | Sí | 150 | Calle y número |
+| `apartment` | string \| null | No | 50 | Piso o departamento. Ausente, `null` o vacío se guarda como `null` |
+| `city` | string | Sí | 100 | Ciudad |
+| `province` | string | Sí | 100 | Provincia |
+| `postalCode` | string | Sí | 10 | CPA (`C1425ABC`) o código de 4 dígitos (`1425`). Se guarda en mayúsculas |
+| `notes` | string \| null | No | 300 | Indicaciones para la entrega. Es el único campo que admite saltos de línea (`\n`). Ausente, `null` o vacío se guarda como `null` |
+
+Reglas comunes a todos los campos:
+
+- Se recortan los espacios de los extremos; el máximo se cuenta después de recortar. Un campo obligatorio vacío o solo con espacios da 400.
+- No se aceptan caracteres invisibles o de control: controles C0/C1 (incluidos tabulador y saltos de línea, salvo `\n` en `notes`; `\r` tampoco se acepta, así que convertí `\r\n` a `\n`), caracteres de formato como los de ancho cero, el BOM o los que cambian la dirección del texto (bidi), los separadores U+2028/U+2029, los caracteres de uso privado y los surrogates UTF-16 sueltos (texto mal codificado; los emojis se aceptan). Se rechazan aunque estén en los extremos.
+- No se aceptan los caracteres `<` ni `>`.
+- Los campos extra (`userId`, `id`, etc.) **no** se ignoran: el body con cualquier campo desconocido se rechaza con 400.
+
+- Request de ejemplo:
+
+```http
+PUT /api/profile/address
+Content-Type: application/json
+
+{
+  "recipientName": "Ana Pérez",
+  "phone": "+54 11 5555-1234",
+  "street": "Av. Siempreviva 742",
+  "apartment": "3B",
+  "city": "Buenos Aires",
+  "province": "CABA",
+  "postalCode": "c1425abc",
+  "notes": "Tocar timbre\nsegundo piso"
+}
+```
+
+- Respuesta `200`:
+
+```json
+{
+  "shippingAddress": {
+    "recipientName": "Ana Pérez",
+    "phone": "+54 11 5555-1234",
+    "street": "Av. Siempreviva 742",
+    "apartment": "3B",
+    "city": "Buenos Aires",
+    "province": "CABA",
+    "postalCode": "C1425ABC",
+    "notes": "Tocar timbre\nsegundo piso",
+    "updatedAt": "2026-12-12T18:30:00.000Z"
+  }
+}
+```
+
+- Errores:
+
+| Código | Mensaje | Cuándo |
+|---|---|---|
+| 400 | `La dirección debe enviarse como un objeto JSON con campos válidos` | Body ausente, falta `Content-Type: application/json`, es un array (`[]`) o trae campos desconocidos |
+| 400 | `Completá el campo «Nombre de quien recibe» (máximo 100 caracteres)` | Campo obligatorio ausente, `null`, vacío, de otro tipo o demasiado largo (lo mismo para `Calle y número`, `Ciudad` y `Provincia`, con su máximo) |
+| 400 | `El campo «Piso o departamento» admite como máximo 50 caracteres` | Campo opcional de otro tipo o demasiado largo (igual para `Notas`, máximo 300) |
+| 400 | `El teléfono solo puede tener números, espacios, +, - y paréntesis, con al menos 6 dígitos (máximo 30 caracteres)` | Teléfono ausente, de otro tipo, con caracteres no permitidos, con menos de 6 dígitos o de más de 30 caracteres |
+| 400 | `El código postal no es válido (ej.: C1425ABC o 1425)` | Código postal ausente o con formato inválido |
+| 400 | `El campo «Calle y número» contiene caracteres no permitidos` | Caracteres invisibles o de control en ese campo (el mensaje nombra el campo) |
+| 400 | `El campo «Calle y número» no puede contener los caracteres < ni >` | `<` o `>` en ese campo (el mensaje nombra el campo) |
+| 400 | `El cuerpo de la solicitud no es un JSON válido` | JSON mal formado, o un body JSON que es string, número, booleano o `null` (lo rechaza `express.json` antes de validar la dirección) |
+| 401 | `No autenticado` | Sin sesión, sesión vencida o desconocida |
+| 403 | `Acceso denegado` | Origen no permitido (protección CSRF) |
+
+Se devuelve solo el primer error de validación. Los nombres de campo que aparecen en los mensajes son: `Nombre de quien recibe`, `Teléfono`, `Calle y número`, `Piso o departamento`, `Ciudad`, `Provincia`, `Código postal` y `Notas`.
+
+- Cookie: no la toca.
+- Headers: la respuesta lleva `Cache-Control: no-store`.
+
 ---
 
 ## 4. Límites de intentos (rate limits)
@@ -474,15 +891,17 @@ Los contadores viven en memoria de cada proceso del backend (se reinician al rei
 | Logins fallidos por IP + email | `POST /auth/login` | Respuestas >= 400 para la misma IP y el mismo email | 5 | 15 min |
 | Logins fallidos por email | `POST /auth/login` | Respuestas >= 400 para ese email desde cualquier IP (solo si el body trae un email string) | 30 | 15 min |
 | Registros exitosos por IP | `POST /auth/register` | Registros con respuesta < 400, por IP (los 400/409 no cuentan) | 20 | 60 min |
-| Catálogo por IP | `GET /products`, `GET /products/categories`, `GET /products/:idOrSlug` (un solo contador compartido) | Solo respuestas fallidas (>= 400, por ejemplo 404 o 400), por IP; las respuestas < 400 no cuentan | 1200 (`RATE_LIMIT_CATALOG_IP_MAX`) | 1 min |
+| Catálogo por IP | `GET /products`, `GET /products/categories`, `GET /products/:idOrSlug`, `GET /products/:idOrSlug/reviews` (un solo contador compartido) | Solo respuestas fallidas (>= 400, por ejemplo 404 o 400), por IP; las respuestas < 400 no cuentan | 1200 (`RATE_LIMIT_CATALOG_IP_MAX`) | 1 min |
+| Reseñas por usuario | `POST /products/:idOrSlug/reviews` | Todas las respuestas (201, 400, 404, 409...) del usuario de la sesión | 10 (`RATE_LIMIT_REVIEW_WRITE_MAX`) | 10 min (`RATE_LIMIT_REVIEW_WRITE_WINDOW_MINUTES`) |
 
 Detalles:
 
 - Un login correcto no consume el contador de fallos, y los fallos no consumen el de éxitos.
 - Los de auth devuelven `429` con `{ "error": "Demasiados intentos, esperá unos minutos y volvé a intentar" }`.
 - El del catálogo devuelve `429` con `{ "error": "Demasiadas solicitudes, esperá un momento y volvé a intentar" }`. Solo cuentan las respuestas fallidas (>= 400), así que una navegación normal no lo consume, aunque muchos visitantes compartan IP. Al agotarse, todas las solicitudes al catálogo desde esa IP (también las válidas) reciben 429 hasta que termina el minuto. Solo frena escáneres.
+- El de reseñas devuelve `429` con `{ "error": "Enviaste demasiadas reseñas, esperá unos minutos y volvé a intentar" }`. Cuenta por usuario logueado (no por IP) y cuentan todas las respuestas, también las de validación.
 - Las respuestas 429 llevan los headers estándar `RateLimit` y `RateLimit-Policy` (draft-8) con el tiempo restante, por si querés mostrar una cuenta regresiva.
-- `/auth/logout`, `/auth/me` y `/health` no tienen limitador.
+- `/auth/logout`, `/auth/me`, `/health`, `/profile` y las rutas de `/cart` no tienen limitador.
 
 **Qué mostrar ante un 429:** el mensaje del backend tal cual, deshabilitar el botón de enviar y no reintentar automáticamente. Por ejemplo: "Demasiados intentos, esperá unos minutos y volvé a intentar".
 
@@ -695,4 +1114,4 @@ else showLogin();
 
 ## 7. Próximamente
 
-Las funciones 4 a 10 de la consigna (carrito, cupones, checkout, pedidos, perfil, reseñas y administración) se irán documentando aquí a medida que se implementen.
+Las funciones 6, 7 y 10 de la consigna (checkout con pago en sandbox, mis pedidos y panel de administración) se irán documentando aquí a medida que se implementen.

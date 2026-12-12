@@ -6,6 +6,14 @@ export class EmailAlreadyExistsError extends Error {
   }
 }
 
+/** Raised by any ReviewRepository implementation when the user already reviewed the product (Prisma P2002). */
+export class ReviewAlreadyExistsError extends Error {
+  constructor() {
+    super('Review already exists');
+    this.name = 'ReviewAlreadyExistsError';
+  }
+}
+
 /** Raised by ProductRepository writes when the data breaks the product rules (src/lib/product-input.ts). */
 export class InvalidProductError extends Error {
   readonly field: string;

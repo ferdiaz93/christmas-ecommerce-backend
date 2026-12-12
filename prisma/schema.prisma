@@ -23,8 +23,11 @@ model User {
   role         Role      @default(CUSTOMER)
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
-  sessions     Session[]
-  cart         Cart?
+  sessions        Session[]
+  cart            Cart?
+  shippingAddress ShippingAddress?
+  reviews         Review[]
+  orders          Order[]
 }
 
 /// Server-side session. Only the SHA-256 hash of the cookie token is stored.
@@ -70,6 +73,8 @@ model Product {
   createdAt   DateTime        @default(now())
   updatedAt   DateTime        @updatedAt
   cartItems   CartItem[]
+  reviews     Review[]
+  orderItems  OrderItem[]
 
   @@index([isActive, category])
   @@index([isActive, createdAt])
@@ -113,5 +118,108 @@ model CartItem {
   updatedAt DateTime @updatedAt
 
   @@unique([cartId, productId])
+  @@index([productId])
+}
+
+/// Shipping address of a customer (one per user). Checkout copies it into the order at purchase time.
+/// The migration adds CHECK constraints on the length of every field.
+model ShippingAddress {
+  id            String   @id @default(cuid())
+  userId        String   @unique
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  recipientName String
+  phone         String
+  /// Street and number.
+  street        String
+  apartment     String?
+  city          String
+  province      String
+  /// Argentine CPA ("C1425ABC") or legacy 4-digit code, stored uppercase.
+  postalCode    String
+  notes         String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+}
+
+/// Public product review: free text only (no rating). One review per customer and product.
+/// The migration adds a CHECK constraint on the length of body (3-1000 characters).
+model Review {
+  id        String   @id @default(cuid())
+  productId String
+  /// Restrict: products are never hard-deleted (the admin panel sets isActive = false).
+  product   Product  @relation(fields: [productId], references: [id], onDelete: Restrict)
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Trimmed, without invisible characters, < or > (validated in review.controller.ts).
+  body      String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([productId, userId])
+  @@index([productId, createdAt])
+  @@index([userId])
+}
+
+enum OrderStatus {
+  PENDING_PAYMENT
+  PAID
+}
+
+/// Purchase created by POST /checkout. Money is integer cents (ARS); the migration checks that every
+/// amount is >= 0 and totalCents = subtotalCents - discountCents. The shipping address is a copy of
+/// the profile at checkout time (no FK): later profile edits never change an existing order.
+/// status becomes PAID only through confirmPayment (src/services/order.service.ts), after the
+/// payment was read from Mercado Pago by the server.
+model Order {
+  id             String      @id @default(cuid())
+  userId         String
+  /// Restrict: an order is a financial record, so a user with orders cannot be hard-deleted.
+  user           User        @relation(fields: [userId], references: [id], onDelete: Restrict)
+  status         OrderStatus @default(PENDING_PAYMENT)
+  subtotalCents  Int
+  discountCents  Int
+  totalCents     Int
+  /// Copy of the coupon code applied in the cart, if any.
+  couponCode     String?
+  currency       String      @default("ARS")
+  recipientName  String
+  phone          String
+  street         String
+  apartment      String?
+  city           String
+  province       String
+  postalCode     String
+  notes          String?
+  /// Internal: never returned to the customer.
+  mpPreferenceId String?
+  /// Internal: Mercado Pago payment that paid this order. Unique, so a payment pays one order only.
+  mpPaymentId    String?     @unique
+  paidAt         DateTime?
+  /// Internal: true when the order was paid but some product had no stock left to discount.
+  stockShortage  Boolean     @default(false)
+  items          OrderItem[]
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+
+  @@index([userId, createdAt])
+  @@index([status, createdAt])
+}
+
+/// Line of an order: a copy of the product name, slug and price at checkout time.
+/// The migration checks quantity >= 1 and that the amounts are >= 0.
+model OrderItem {
+  id             String  @id @default(cuid())
+  orderId        String
+  order          Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId      String
+  /// Restrict: products are never hard-deleted (the admin panel sets isActive = false).
+  product        Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+  productName    String
+  productSlug    String
+  unitPriceCents Int
+  quantity       Int
+  lineTotalCents Int
+
+  @@index([orderId])
   @@index([productId])
 }
