@@ -4,7 +4,10 @@ generator client {
 
 datasource db {
   provider = "postgresql"
-  url      = env("DATABASE_URL")
+  url       = env("DATABASE_URL")
+  /// Used by Prisma Migrate. On Supabase, DATABASE_URL goes through the transaction
+  /// pooler and migrations need a session connection (see .env.example).
+  directUrl = env("DIRECT_URL")
 }
 
 enum Role {

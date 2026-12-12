@@ -1,0 +1,402 @@
+# API de christmas-ecommerce (guía para frontend)
+
+Documentación de la API del backend. Hoy cubre la función 1 de la consigna (registro, login y logout). El resto se agrega en [Próximamente](#7-próximamente).
+
+## Índice
+
+1. [Introducción y conexión](#1-introducción-y-conexión)
+2. [Formato común](#2-formato-común)
+3. [Endpoints](#3-endpoints)
+   - [GET /api/health](#get-apihealth)
+   - [POST /api/auth/register](#post-apiauthregister)
+   - [POST /api/auth/login](#post-apiauthlogin)
+   - [POST /api/auth/logout](#post-apiauthlogout)
+   - [GET /api/auth/me](#get-apiauthme)
+4. [Límites de intentos (rate limits)](#4-límites-de-intentos-rate-limits)
+5. [Ejemplos de código TypeScript](#5-ejemplos-de-código-typescript)
+6. [Flujo al iniciar la app](#6-flujo-al-iniciar-la-app)
+7. [Próximamente](#7-próximamente)
+
+---
+
+## 1. Introducción y conexión
+
+### Base URL
+
+El frontend llama **siempre a rutas relativas** `/api/...` (por ejemplo `/api/auth/login`), nunca al dominio del backend. El backend **no tiene prefijo `/api`**: sus rutas reales son `/auth/login`, `/health`, etc. El prefijo lo quita un rewrite del host del frontend (producción) o el proxy de Vite (desarrollo). Así el navegador ve un único sitio y la cookie de sesión es first-party.
+
+**Vercel** (`vercel.json`):
+
+```json
+{
+  "rewrites": [
+    { "source": "/api/:path*", "destination": "https://TU-BACKEND.example.com/:path*" }
+  ]
+}
+```
+
+**Netlify** (`public/_redirects`):
+
+```
+/api/*  https://TU-BACKEND.example.com/:splat  200
+```
+
+(`200` hace que sea un rewrite y no una redirección; es imprescindible para que la cookie siga siendo first-party.)
+
+**Desarrollo local** (Vite, `vite.config.ts`), con el backend en `http://localhost:3000`:
+
+```ts
+import { defineConfig } from 'vite';
+
+export default defineConfig({
+  server: {
+    proxy: {
+      '/api': {
+        target: 'http://localhost:3000',
+        rewrite: (path) => path.replace(/^\/api/, ''),
+      },
+    },
+  },
+});
+```
+
+El front en desarrollo corre en `http://localhost:5173` (origen por defecto que acepta el backend si `CORS_ORIGIN` está vacío fuera de producción).
+
+### Sesión
+
+- La sesión es una cookie `httpOnly` llamada `sid` (válida 7 días). El frontend **no la lee ni la guarda**: el navegador la envía solo.
+- Usá `fetch(..., { credentials: 'include' })` (o axios con `withCredentials: true`).
+- **No guardes nada de la sesión en `localStorage`/`sessionStorage`.**
+- Si en local usás Safari, puede rechazar cookies `Secure` sobre `http://localhost`; probá con Chrome/Firefox o servilo por HTTPS.
+
+### Requests
+
+- En los `POST` con body enviá siempre `Content-Type: application/json`. Si falta, el body no se interpreta y recibís un 400 (`El cuerpo debe ser un JSON con email y contraseña`).
+- Tamaño máximo del body: 100 kb.
+- Para saber si el usuario está logueado al cargar la app: `GET /api/auth/me` (ver [sección 6](#6-flujo-al-iniciar-la-app)).
+
+---
+
+## 2. Formato común
+
+### Errores
+
+Todo error responde con JSON y un mensaje en español que se puede mostrar directo al usuario:
+
+```json
+{ "error": "Email o contraseña incorrectos" }
+```
+
+Nunca incluye stack traces ni detalles internos.
+
+### Códigos generales
+
+| Código | Cuándo | Mensaje |
+|---|---|---|
+| 400 | Validación fallida (mensaje específico de cada endpoint) | El de la validación, p. ej. `El email no es válido` |
+| 400 | JSON mal formado | `El cuerpo de la solicitud no es un JSON válido` |
+| 400 | Otro error de solicitud sin mensaje propio | `Solicitud inválida` |
+| 401 | Sin sesión, sesión vencida o desconocida | `No autenticado` |
+| 403 | Origen no permitido (protección CSRF) o rol insuficiente | `Acceso denegado` |
+| 404 | Ruta que no existe | `Recurso no encontrado` |
+| 409 | Conflicto (ver el endpoint; en register, email repetido) | `Ya existe una cuenta con ese email` (register). Genérico: `Conflicto con el estado actual del recurso` |
+| 413 | Body de más de 100 kb | `El cuerpo de la solicitud es demasiado grande` |
+| 415 | Codificación/charset del body no soportado | `Tipo de contenido no soportado` |
+| 429 | Demasiados intentos (limitador de auth) | `Demasiados intentos, esperá unos minutos y volvé a intentar` |
+| 500 | Error inesperado | `Error interno del servidor` |
+
+Notas:
+
+- La protección CSRF compara el header `Origin` de los `POST/PUT/PATCH/DELETE` con los orígenes permitidos (`CORS_ORIGIN`). Una página servida desde otro dominio (por ejemplo un preview de Vercel/Netlify que no esté en la lista) recibe 403 `Acceso denegado`.
+- Un `Content-Type` distinto de JSON **no** produce 415: el body simplemente llega vacío y la validación responde 400.
+- Existe además un mensaje genérico de 429 (`Demasiadas solicitudes, intentá más tarde`) en el manejador de errores, pero hoy los 429 que se emiten son los de auth con el mensaje de la tabla.
+
+### Objeto `User`
+
+```json
+{ "id": "…", "email": "ana@example.com", "role": "CUSTOMER" }
+```
+
+| Campo | Tipo | Notas |
+|---|---|---|
+| `id` | string | Identificador del usuario |
+| `email` | string | Normalizado: sin espacios y en minúsculas |
+| `role` | `"CUSTOMER"` \| `"ADMIN"` | El registro siempre crea `CUSTOMER` |
+
+```ts
+export interface User {
+  id: string;
+  email: string;
+  role: 'CUSTOMER' | 'ADMIN';
+}
+```
+
+Nunca se devuelve el hash de la contraseña.
+
+---
+
+## 3. Endpoints
+
+### GET /api/health
+
+Comprueba que el backend responde.
+
+- Auth: no.
+- Body: no.
+- Respuesta `200`:
+
+```json
+{ "status": "ok" }
+```
+
+- Errores: solo los generales (500).
+- Cookie: no la toca.
+
+### POST /api/auth/register
+
+Crea una cuenta `CUSTOMER` y deja al usuario **logueado**.
+
+- Auth: no (si el cliente ya tenía una sesión, se descarta y se emite una nueva).
+- Body (`application/json`):
+
+| Campo | Tipo | Reglas |
+|---|---|---|
+| `email` | string | Obligatorio. Se recorta y pasa a minúsculas. 1 a 254 caracteres. Formato de email válido. |
+| `password` | string | Obligatorio. Mínimo 8 caracteres y máximo 72 **bytes** en UTF-8 (ojo con tildes y emojis: ocupan más de 1 byte). |
+
+Los campos extra (`role`, `isAdmin`, etc.) se ignoran.
+
+- Respuesta `201`:
+
+```json
+{ "user": { "id": "…", "email": "ana@example.com", "role": "CUSTOMER" } }
+```
+
+- Errores:
+
+| Código | Mensaje | Cuándo |
+|---|---|---|
+| 400 | `El cuerpo debe ser un JSON con email y contraseña` | Body ausente, no es objeto o falta `Content-Type: application/json` |
+| 400 | `El email es obligatorio` | Falta o está vacío |
+| 400 | `El email es demasiado largo` | Más de 254 caracteres |
+| 400 | `El email no es válido` | Formato incorrecto |
+| 400 | `La contraseña es obligatoria` | Falta o no es string |
+| 400 | `La contraseña debe tener al menos 8 caracteres` | Menos de 8 |
+| 400 | `La contraseña es demasiado larga (máximo 72 bytes)` | Más de 72 bytes |
+| 400 | `El cuerpo de la solicitud no es un JSON válido` | JSON mal formado |
+| 403 | `Acceso denegado` | Origen no permitido |
+| 409 | `Ya existe una cuenta con ese email` | Email ya registrado |
+| 429 | `Demasiados intentos, esperá unos minutos y volvé a intentar` | Límite de registros por IP |
+
+Se devuelve solo el primer error de validación.
+
+- Cookie: `Set-Cookie: sid=…; HttpOnly; Path=/; SameSite=Lax; Secure; Max-Age=604800`.
+- Notas: no hace falta llamar a login después. Solo cuentan para el límite los registros exitosos.
+
+### POST /api/auth/login
+
+Inicia sesión.
+
+- Auth: no (si ya había una sesión, se descarta y se emite una nueva).
+- Body:
+
+| Campo | Tipo | Reglas |
+|---|---|---|
+| `email` | string | Igual que en register (recortado, minúsculas, 1 a 254, formato válido). |
+| `password` | string | Obligatorio, 1 a 1024 caracteres. No se validan longitud mínima ni bytes: una contraseña incorrecta o demasiado larga da credenciales inválidas. |
+
+- Respuesta `200`:
+
+```json
+{ "user": { "id": "…", "email": "ana@example.com", "role": "CUSTOMER" } }
+```
+
+- Errores:
+
+| Código | Mensaje | Cuándo |
+|---|---|---|
+| 400 | `El cuerpo debe ser un JSON con email y contraseña` | Body ausente o sin `Content-Type: application/json` |
+| 400 | `El email es obligatorio` / `El email es demasiado largo` / `El email no es válido` | Validación del email |
+| 400 | `La contraseña es obligatoria` | Falta o vacía |
+| 400 | `La contraseña es demasiado larga` | Más de 1024 caracteres |
+| 400 | `El cuerpo de la solicitud no es un JSON válido` | JSON mal formado |
+| 401 | `Email o contraseña incorrectos` | Email inexistente o contraseña errónea (mismo mensaje en ambos casos, a propósito) |
+| 403 | `Acceso denegado` | Origen no permitido |
+| 429 | `Demasiados intentos, esperá unos minutos y volvé a intentar` | Límites de login (ver sección 4) |
+
+- Cookie: igual que register (`sid` nueva).
+- Notas: cada usuario conserva como máximo 10 sesiones activas; al crear una más se elimina la más antigua (puede cerrarse la sesión de otro dispositivo).
+
+### POST /api/auth/logout
+
+Cierra la sesión.
+
+- Auth: no se exige. No necesita body.
+- Respuesta: `204` sin body, **siempre**: con sesión, sin sesión o con una cookie inválida.
+- Errores: `403 Acceso denegado` (origen no permitido) y los generales.
+- Cookie: se borra `sid` (`Set-Cookie` con expiración en el pasado).
+- Notas: no tiene límite de intentos. Como la respuesta no tiene body, no llames a `res.json()` (el helper de la sección 5 lo contempla).
+
+### GET /api/auth/me
+
+Devuelve el usuario de la sesión actual. Es la forma de saber si hay alguien logueado.
+
+- Auth: requiere cookie `sid` válida.
+- Respuesta `200`:
+
+```json
+{ "user": { "id": "…", "email": "ana@example.com", "role": "CUSTOMER" } }
+```
+
+- Errores: `401 No autenticado` (sin cookie, token inválido, sesión desconocida o vencida).
+- Cookie: no la toca.
+- Nota: un 401 aquí es el caso normal de "no logueado", no un fallo; mostrá la pantalla de login.
+
+---
+
+## 4. Límites de intentos (rate limits)
+
+Los contadores viven en memoria de cada proceso del backend (se reinician al reiniciar). Los valores se pueden cambiar con variables de entorno (`RATE_LIMIT_*`, ver `.env.example`); estos son los **valores por defecto**:
+
+| Limitador | Aplica a | Qué cuenta | Máx. | Ventana |
+|---|---|---|---|---|
+| Logins exitosos por IP | `POST /auth/login` | Logins con respuesta < 400, por IP | 50 | 15 min |
+| Logins fallidos por IP + email | `POST /auth/login` | Respuestas >= 400 para la misma IP y el mismo email | 5 | 15 min |
+| Logins fallidos por email | `POST /auth/login` | Respuestas >= 400 para ese email desde cualquier IP (solo si el body trae un email string) | 30 | 15 min |
+| Registros exitosos por IP | `POST /auth/register` | Registros con respuesta < 400, por IP (los 400/409 no cuentan) | 20 | 60 min |
+
+Detalles:
+
+- Un login correcto no consume el contador de fallos, y los fallos no consumen el de éxitos.
+- Todos devuelven `429` con `{ "error": "Demasiados intentos, esperá unos minutos y volvé a intentar" }`.
+- Las respuestas 429 llevan los headers estándar `RateLimit` y `RateLimit-Policy` (draft-8) con el tiempo restante, por si querés mostrar una cuenta regresiva.
+- `/auth/logout`, `/auth/me` y `/health` no tienen limitador.
+
+**Qué mostrar ante un 429:** el mensaje del backend tal cual, deshabilitar el botón de enviar y no reintentar automáticamente. Por ejemplo: "Demasiados intentos, esperá unos minutos y volvé a intentar".
+
+---
+
+## 5. Ejemplos de código TypeScript
+
+### Helper `api`
+
+```ts
+export class ApiError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
+export async function api<T = void>(path: string, options: RequestInit = {}): Promise<T> {
+  const headers = new Headers(options.headers);
+  if (options.body !== undefined && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(`/api${path}`, { ...options, headers, credentials: 'include' });
+  } catch {
+    throw new ApiError(0, 'No pudimos conectar con el servidor. Revisá tu conexión.');
+  }
+
+  if (res.status === 204) return undefined as T;
+
+  const data: unknown = await res.json().catch(() => undefined);
+
+  if (!res.ok) {
+    const message =
+      data && typeof data === 'object' && 'error' in data && typeof data.error === 'string'
+        ? data.error
+        : 'Ocurrió un error inesperado';
+    throw new ApiError(res.status, message); // el mensaje se puede mostrar directo
+  }
+  return data as T;
+}
+```
+
+Uso: `api<...>('/auth/login', ...)` (el helper antepone `/api`).
+
+### Register, login, logout y me
+
+```ts
+export interface User {
+  id: string;
+  email: string;
+  role: 'CUSTOMER' | 'ADMIN';
+}
+
+export async function register(email: string, password: string): Promise<User> {
+  const { user } = await api<{ user: User }>('/auth/register', {
+    method: 'POST',
+    body: JSON.stringify({ email, password }),
+  });
+  return user; // ya queda logueado
+}
+
+export async function login(email: string, password: string): Promise<User> {
+  const { user } = await api<{ user: User }>('/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ email, password }),
+  });
+  return user;
+}
+
+export async function logout(): Promise<void> {
+  await api('/auth/logout', { method: 'POST' }); // 204, siempre
+}
+
+export async function me(): Promise<User> {
+  const { user } = await api<{ user: User }>('/auth/me');
+  return user; // lanza ApiError con status 401 si no hay sesión
+}
+```
+
+Manejo de errores en un formulario:
+
+```ts
+try {
+  const user = await login(email, password);
+  setUser(user);
+} catch (err) {
+  if (err instanceof ApiError) setFormError(err.message); // 400, 401, 429...
+  else throw err;
+}
+```
+
+Con axios: `axios.create({ baseURL: '/api', withCredentials: true })` y leé el mensaje en `err.response?.data?.error`.
+
+---
+
+## 6. Flujo al iniciar la app
+
+1. Al cargar, llamá a `me()`.
+2. Si responde el usuario, guardalo en el estado de la app (memoria, no `localStorage`).
+3. Si responde 401, no hay sesión: mostrá el login.
+4. Tras `login` o `register` exitosos, guardá el `user` devuelto.
+5. En logout, llamá a `logout()` y vaciá el estado local.
+
+```ts
+async function bootstrap(): Promise<User | null> {
+  try {
+    return await me();
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) return null; // mostrar login
+    throw err; // error de red o 500: mostrar un error general
+  }
+}
+
+const user = await bootstrap();
+if (user) showApp(user);
+else showLogin();
+```
+
+---
+
+## 7. Próximamente
+
+Las funciones 2 a 10 de la consigna (catálogo, detalle de producto, carrito, cupones, checkout, pedidos, perfil, reseñas y administración) se irán documentando aquí a medida que se implementen.

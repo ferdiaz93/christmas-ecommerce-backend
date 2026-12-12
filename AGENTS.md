@@ -8,6 +8,7 @@ Backend de una tienda online de artículos navideños, hecho para una hackatón.
 - Base de datos: PostgreSQL con Prisma (`prisma/schema.prisma`).
 - Tests con Vitest + Supertest en `tests/` (unitarios y de endpoints), ejecutados con `npm test`.
 - Comandos: `npm run dev`, `npm test`, `npm run typecheck`.
+- Despliegue: backend en Render (`render.yaml`) y base de datos en Supabase. Supabase expone el esquema `public` por su Data API: **cada tabla nueva lleva `ENABLE ROW LEVEL SECURITY` en su migración**.
 - Pasarela de pago en sandbox: **por definir**. Cuando se elija, anotarla aquí.
 
 ## Reglas
