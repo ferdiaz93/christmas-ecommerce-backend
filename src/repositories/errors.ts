@@ -22,6 +22,14 @@ export class InvalidProductError extends Error {
  * InvalidProductError "unknownField"). Kept only so existing imports keep compiling; remove it
  * once nothing imports it.
  */
+/** Raised when this customer already reviewed this product (unique userId + productId). */
+export class ReviewAlreadyExistsError extends Error {
+  constructor() {
+    super('Review already exists');
+    this.name = 'ReviewAlreadyExistsError';
+  }
+}
+
 export class ProductSlugTakenError extends Error {
   constructor() {
     super('Product slug already exists');

@@ -119,3 +119,13 @@ export function createAuthRateLimiters(limits: AuthRateLimits): AuthRateLimiters
 export function createCatalogRateLimiter(rule: RateLimitRule): RequestHandler {
   return limiter(rule, clientIpKey, 'failed', undefined, CATALOG_RATE_LIMIT_MESSAGE);
 }
+
+const REVIEW_WRITE_LIMIT: RateLimitRule = { max: 10, windowMs: 15 * 60 * 1000 };
+
+/**
+ * Caps how often one signed-in customer can publish a review. Counts every attempt, so empty
+ * or repeated posts spend the same budget. Falls back to the IP when the route forgot requireAuth.
+ */
+export function createReviewRateLimiter(): RequestHandler {
+  return limiter(REVIEW_WRITE_LIMIT, (req) => req.user?.id ?? clientIpKey(req), 'all');
+}

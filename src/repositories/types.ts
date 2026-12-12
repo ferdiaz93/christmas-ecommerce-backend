@@ -244,6 +244,27 @@ export interface OrderRepository {
   create(order: NewOrder): Promise<OrderRecord>;
 }
 
+export interface ReviewRecord {
+  id: string;
+  userId: string;
+  productId: string;
+  body: string;
+  createdAt: Date;
+}
+
+export interface NewReview {
+  userId: string;
+  productId: string;
+  body: string;
+}
+
+export interface ReviewRepository {
+  /** Newest first, at most `limit` rows. Does not include the author's email. */
+  listByProductId(productId: string, limit: number): Promise<ReviewRecord[]>;
+  /** Throws ReviewAlreadyExistsError when this user already reviewed this product. */
+  create(review: NewReview): Promise<ReviewRecord>;
+}
+
 export interface Repositories {
   users: UserRepository;
   sessions: SessionRepository;
@@ -261,4 +282,6 @@ export interface Repositories {
   coupons?: CouponRepository;
   /** Optional for the same reason as carts. createApp() uses an empty in-memory list when missing. */
   orders?: OrderRepository;
+  /** Optional for the same reason as carts. createApp() uses an empty in-memory list when missing. */
+  reviews?: ReviewRepository;
 }

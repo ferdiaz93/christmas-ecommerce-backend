@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { validateProductInput, validateProductPatch } from '../../lib/product-input';
 import { buildProductSearchText, toSearchTerm } from '../../lib/search-text';
-import { EmailAlreadyExistsError } from '../errors';
+import { EmailAlreadyExistsError, ReviewAlreadyExistsError } from '../errors';
 import { SEED_COUPONS } from '../../data/seed-coupons';
 import type {
   CartItemRecord,
@@ -12,6 +12,8 @@ import type {
   OrderRecord,
   OrderRepository,
   ProductCategory,
+  ReviewRecord,
+  ReviewRepository,
   ProductInput,
   ProductListFilters,
   ProductRecord,
@@ -46,6 +48,7 @@ export interface MemoryStore {
   cartItems?: Map<string, CartItemRecord>;
   coupons?: Map<string, CouponRecord>;
   orders?: Map<string, OrderRecord>;
+  reviews?: Map<string, ReviewRecord>;
 }
 
 /**
@@ -113,6 +116,9 @@ export function createMemoryUserRepository(store: MemoryStore): UserRepository {
       }
       for (const [oid, order] of store.orders ?? []) {
         if (order.userId === id) store.orders?.delete(oid);
+      }
+      for (const [rid, review] of store.reviews ?? []) {
+        if (review.userId === id) store.reviews?.delete(rid);
       }
     },
     async updateShippingAddress(id, address) {
@@ -421,6 +427,33 @@ export function createMemoryOrderRepository(store: MemoryStore): OrderRepository
   };
 }
 
+export function createMemoryReviewRepository(store: MemoryStore): ReviewRepository {
+  return {
+    async listByProductId(productId, limit) {
+      const reviews = [...(store.reviews?.values() ?? [])]
+        .filter((review) => review.productId === productId)
+        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+      return reviews.slice(0, limit).map((review) => ({ ...review }));
+    },
+
+    async create({ userId, productId, body }) {
+      const reviews = (store.reviews ??= new Map());
+      for (const review of reviews.values()) {
+        if (review.userId === userId && review.productId === productId) throw new ReviewAlreadyExistsError();
+      }
+      const record: ReviewRecord = {
+        id: randomUUID(),
+        userId,
+        productId,
+        body,
+        createdAt: new Date(),
+      };
+      reviews.set(record.id, record);
+      return { ...record };
+    },
+  };
+}
+
 function copyOrder(order: OrderRecord): OrderRecord {
   return {
     ...order,
@@ -438,6 +471,7 @@ export function createMemoryRepositories(options: MemoryRepositoriesOptions = {}
     cartItems: new Map(),
     coupons: new Map(),
     orders: new Map(),
+    reviews: new Map(),
   };
   const coupons = createMemoryCouponRepository(store);
   const repositories = {
@@ -447,6 +481,7 @@ export function createMemoryRepositories(options: MemoryRepositoriesOptions = {}
     carts: createMemoryCartRepository(store),
     coupons,
     orders: createMemoryOrderRepository(store),
+    reviews: createMemoryReviewRepository(store),
   };
   preloadProducts(store, options.products ?? []);
   for (const coupon of SEED_COUPONS) {

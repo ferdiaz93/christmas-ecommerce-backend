@@ -8,6 +8,7 @@ import { createCartController } from './controllers/cart.controller';
 import { createOrderController } from './controllers/order.controller';
 import { createProfileController } from './controllers/profile.controller';
 import { createProductController } from './controllers/product.controller';
+import { createReviewController } from './controllers/review.controller';
 import { createRequireAuth } from './middlewares/auth';
 import { originCheck } from './middlewares/csrf';
 import { errorHandler } from './middlewares/error-handler';
@@ -18,6 +19,7 @@ import {
   createMemoryCouponRepository,
   createMemoryOrderRepository,
   createMemoryProductRepository,
+  createMemoryReviewRepository,
   createPrismaRepositories,
   type Repositories,
 } from './repositories';
@@ -27,6 +29,7 @@ import { createCartService } from './services/cart.service';
 import { createOrderService } from './services/order.service';
 import { createProfileService } from './services/profile.service';
 import { createProductService } from './services/product.service';
+import { createReviewService } from './services/review.service';
 
 export interface AppDependencies {
   /** Data access. Defaults to Prisma (lazy: no DB needed until the first query). */
@@ -119,6 +122,10 @@ export function createApp(deps: AppDependencies = {}): Express {
     createOrderService(orderRepository, cartRepository, productRepository, couponRepository, repositories.users),
   );
   const profileController = createProfileController(createProfileService(repositories.users));
+  const reviewRepository =
+    repositories.reviews ??
+    createMemoryReviewRepository({ users: new Map(), sessions: new Map() });
+  const reviewController = createReviewController(createReviewService(reviewRepository, productRepository));
 
   const app = express();
 
@@ -139,6 +146,7 @@ export function createApp(deps: AppDependencies = {}): Express {
       cartController,
       orderController,
       profileController,
+      reviewController,
     }),
   );
 
